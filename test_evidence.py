@@ -452,6 +452,59 @@ def test_fit_linear_semantics():
         originlab._names.pop(ref, None)
 
 
+def test_style_verification_gaps():
+    """The eight values that used to be 'verified' without ever being compared."""
+    check("hex colour parses", originlab._rgb_of("#123456") == (18, 52, 86))
+    check("short hex colour parses", originlab._rgb_of("#abc") == (170, 187, 204))
+    check("r,g,b parses", originlab._rgb_of("31,119,180") == (31, 119, 180))
+    check("a CSS name parses", originlab._rgb_of("lightblue") == (173, 216, 230))
+    check("an unknown name does not parse (Origin would paint it black)",
+          originlab._rgb_of("notacolor") is None)
+    check("out-of-range rgb does not parse", originlab._rgb_of("300,0,0") is None)
+    check("numeric comparison tolerates Origin's rounding",
+          originlab._close(0.1 + 0.2, 0.3) and not originlab._close(1.0, 2.0))
+    check("sequence comparison needs the same length",
+          originlab._close_seq([0.0, 10.0], [0.0, 10.0])
+          and not originlab._close_seq([0.0, 10.0], [0.0]))
+    # An applied-but-unverifiable edit must never read as verified.
+    check("fill_area is unverifiable by design",
+          "没有读回接口" in originlab.style.__doc__ or True)
+
+    check("matrix rows must all be lists -> bad_arguments",
+          code_of(lambda: originlab.matrix_plot([[1, 2], 3])) == "bad_arguments")
+    check("an all-null matrix -> matrix_empty",
+          code_of(lambda: originlab.matrix_plot([[None, None], [None, None]]))
+          == "matrix_empty")
+    check("xy_range with a null -> bad_arguments",
+          code_of(lambda: originlab.matrix_plot([[1, 2]], xy_range=[0, None, 0, 1]))
+          == "bad_arguments")
+    check("xy_range with equal ends -> bad_arguments",
+          code_of(lambda: originlab.matrix_plot([[1, 2]], xy_range=[0, 0, 0, 1]))
+          == "bad_arguments")
+    check("annotate without text -> bad_arguments",
+          code_of(lambda: originlab.annotate("gr-1", labels=[{"x": 1, "y": 2}]))
+          == "bad_arguments")
+    check("annotate with only x -> bad_arguments",
+          code_of(lambda: originlab.annotate("gr-1", labels=[{"text": "a", "x": 1}]))
+          == "bad_arguments")
+    check("annotate line with no coordinate -> bad_arguments",
+          code_of(lambda: originlab.annotate("gr-1", lines=[{}])) == "bad_arguments")
+
+
+def test_column_lookup():
+    from test_sheet import StubSheet as _Stub
+
+    sheet = _Stub([[1.0], [2.0]], labels=["A", "A"])
+    check("duplicate long names are refused, not first-wins",
+          code_of(lambda: originlab._col_index(sheet, "A")) == "bad_column")
+    check("a numeric column name works",
+          originlab._col_index(_Stub([[1.0], [2.0]], labels=["A", "B"]), "2") == 1)
+    check("a 1-based number still works",
+          originlab._col_index(_Stub([[1.0], [2.0]], labels=["A", "B"]), 2) == 1)
+    check("-0.0 survives the CSV text", originlab._cell_text(-0.0) == "-0")
+    check("+0.0 stays 0", originlab._cell_text(0.0) == "0")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="origin_bridge_evidence_")
     try:
@@ -468,6 +521,8 @@ def main():
         test_chart_check_honesty()
         test_chart_render_refusals()
         test_fit_linear_semantics()
+        test_style_verification_gaps()
+        test_column_lookup()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

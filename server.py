@@ -52,6 +52,17 @@ _MATRIX_TEMPLATES = _enum(*originlab.MATRIX_TEMPLATES)
 
 
 def _write(a):
+    # Giving both shapes at once used to silently keep `rows` and drop `columns`:
+    # measured, {"columns": {"A":[1,2]}, "rows": [[3,4]], "headers": ["P","Q"]}
+    # answered ok with a sheet holding only P/Q — half the data, no warning.
+    if a.get("rows") and a.get("columns"):
+        raise originlab.OriginError(
+            "bad_arguments", "columns 和 rows 只能给一种（两种都给会丢掉 columns）",
+            ["窄表用 columns={列名:[值]}；宽表用 headers+rows"])
+    if a.get("headers") and not a.get("rows"):
+        raise originlab.OriginError(
+            "bad_arguments", "headers 要配 rows 一起用（单独给 headers 不会写进任何表头）",
+            ["给 rows 二维数据块，headers 是它的列名"])
     if a.get("rows"):
         return originlab.write_block(a.get("headers") or [], a["rows"], a.get("book_name", ""))
     return originlab.write_columns(a.get("columns") or {}, a.get("book_name", ""))
@@ -183,16 +194,22 @@ TOOLS = [
                 "y_scale": {"type": "string", "enum": _SCALE_NAMES},
                 "xlim": {"type": "array", "description": "[from,to] 或 [from,to,step]"},
                 "ylim": {"type": "array", "description": "[from,to] 或 [from,to,step]"},
-                "xtick": {"type": "number", "description": "X 刻度步长"},
-                "ytick": {"type": "number", "description": "Y 刻度步长"},
-                "color": {"type": "string", "description": "如 #0072B2 或 Origin 颜色名"},
-                "line_width": {"type": "number"},
+                "xtick": {"type": "number", "minimum": 0,
+                          "description": "X 刻度步长；0=让 Origin 自定。省略=不改"},
+                "ytick": {"type": "number", "minimum": 0, "description": "Y 刻度步长；0=自定"},
+                "color": {"type": "string",
+                          "description": "#RRGGBB、r,g,b 或常见色名（red/blue/navy/lightblue/orange…）。"
+                                         "认不出来的名字会被拒绝——Origin 自己对不认识的色名是静默画成黑色"},
+                "line_width": {"type": "number", "exclusiveMinimum": 0},
                 "symbol_kind": {"type": "integer", "description": "Origin 符号形状编号，如 3=圆 1=方"},
-                "symbol_size": {"type": "number"},
+                "symbol_size": {"type": "number", "exclusiveMinimum": 0},
                 "symbol_interior": {"type": "integer", "enum": [0, 1, 2, 3],
                                      "description": "0 无符号 1 实心 2 空心 3 点心"},
-                "transparency": {"type": "number", "description": "0-100 百分比"},
-                "fill_area": {"type": ["boolean", "integer"], "description": "线下填充（面积图效果，1/true 都行）"},
+                "transparency": {"type": "number", "minimum": 0, "maximum": 100,
+                                 "description": "0-100 百分比（0=不透明；超范围会被 Origin 折成别的值）"},
+                "fill_area": {"type": ["boolean", "integer"],
+                              "description": "线下填充（面积图效果，1/true 都行）。这条属性没有读回接口，"
+                                             "结果只会是 readback_only"},
             },
             "required": ["graph"],
         },
@@ -201,11 +218,11 @@ TOOLS = [
             x_title=a.get("x_title", ""), y_title=a.get("y_title", ""),
             x_scale=a.get("x_scale", ""), y_scale=a.get("y_scale", ""),
             xlim=a.get("xlim"), ylim=a.get("ylim"),
-            xtick=a.get("xtick", 0.0), ytick=a.get("ytick", 0.0),
-            color=a.get("color", ""), symbol_kind=a.get("symbol_kind", 0),
-            symbol_size=a.get("symbol_size", 0.0), symbol_interior=a.get("symbol_interior", 0),
-            line_width=a.get("line_width", 0.0), transparency=a.get("transparency", 0.0),
-            fill_area=a.get("fill_area", False)),
+            xtick=a.get("xtick"), ytick=a.get("ytick"),
+            color=a.get("color", ""), symbol_kind=a.get("symbol_kind"),
+            symbol_size=a.get("symbol_size"), symbol_interior=a.get("symbol_interior"),
+            line_width=a.get("line_width"), transparency=a.get("transparency"),
+            fill_area=a.get("fill_area")),
     },
     {
         "name": "origin_fit",
@@ -789,6 +806,20 @@ def _handle(msg):
         except Exception as exc:  # noqa: BLE001 - report, never kill the server
             _log("tool %s crashed: %r" % (name, exc))
             bare = isinstance(exc, (SystemError, TypeError, AttributeError))
+            # A raw SystemError out of originpro means a C-level error was left pending
+            # (a destroyed page was touched). That is a damaged COM state, not "Origin
+            # is unavailable", and it is NOT the caller's fault — say which it is, and
+            # still reset the channel on the next call.
+            if isinstance(exc, SystemError):
+                originlab.mark_suspect()
+                return _tool_result(
+                    call_id,
+                    {"ok": False, "code": "com_state_error",
+                     "message": "Origin 的 COM 层留下了未处理的错误（%s）。多半是旧句柄指向已销毁的页面"
+                                % str(exc)[:120],
+                     "next_actions": ["重新 origin_import / origin_write 拿新句柄（旧句柄已作废）",
+                                      "origin_inspect 不要传旧句柄，先看不带参数的页面清单",
+                                      "会话被标为可疑：下一次调用会先重连，之后通常就恢复了"]}, True)
             if bare:
                 originlab.mark_suspect()
             return _tool_result(

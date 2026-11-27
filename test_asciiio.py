@@ -361,6 +361,72 @@ check("F UTF-8 文件不算猜测，不许加编码警告",
       load("a_tab.dat")["warnings"])
 
 print()
+print("=" * 60)
+print("zero-padded codes are not numbers")
+
+# 2026-11-27 实测：一列 007/0123 被按数字导入成 7/123，前导零丢了且一声不响。
+# 样例编号（样品号、批号）在实验文件里很常见，静默改值比"这列画不了图"更糟。
+import tempfile  # noqa: E402
+
+
+def parse_text(body, suffix=".txt", encoding="utf-8"):
+    fd, path = tempfile.mkstemp(prefix="asciiio_code_", suffix=suffix)
+    os.close(fd)
+    try:
+        with open(path, "w", encoding=encoding, newline="\n") as fh:
+            fh.write(body)
+        return asciiio.parse(path)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+code = parse_text("x\tlot\n1\t007\n2\t0123\n3\t0009\n")
+check("整列前导零编号 -> kind=code", code["columns"][1].get("kind") == "code",
+      code["columns"][1])
+check("编号列保留原文本", code["columns"][1].get("text_values") == ["007", "0123", "0009"],
+      code["columns"][1].get("text_values"))
+check("编号列仍然给出数值（下游画图能看到它不是数值列）",
+      code["columns"][1]["values"] == [7.0, 123.0, 9.0], code["columns"][1]["values"])
+check("编号列会说明为什么按文本导入",
+      any("前导零" in w and "文本列" in w for w in code["warnings"]), code["warnings"])
+
+mixed = parse_text("x\tcode\n1\t007\n2\t42\n")
+check("只有一部分带前导零时不当编码列", mixed["columns"][1].get("kind") == "numeric",
+      mixed["columns"][1].get("kind"))
+check("混合列照样警告前导零会丢",
+      any("前导零会丢" in w for w in mixed["warnings"]), mixed["warnings"])
+
+plain = parse_text("x\tn\n1\t42\n2\t7\n")
+check("普通整数列不产生前导零警告",
+      not any("前导零" in w for w in plain["warnings"]), plain["warnings"])
+check("普通整数列没有 kind=code", plain["columns"][1].get("kind") == "numeric",
+      plain["columns"][1].get("kind"))
+
+deco = parse_text("x\tv\n1\t0,5\n2\t0,7\n", suffix=".csv")
+deco_semi = parse_text("x;v\n1;0,5\n2;0,7\n", suffix=".txt")
+check("欧陆小数不会被误判成编码列",
+      deco_semi["columns"][1].get("kind") == "numeric", deco_semi["columns"][1])
+
+print()
+print("超过 2^53 的整数不许静默舍入")
+# 2026-11-27 实测：9007199254740993 变成 ...992、1234567890123456789 变成 ...568e18，
+# 两种情况都没有任何提示。样本号/批号/时间戳这类 19 位编号就这么悄悄变了。
+big = parse_text("x\tid\n1\t9007199254740993\n2\t1234567890123456789\n3\t42\n")
+check("超精度整数有警告",
+      any("超过 2^53" in w for w in big["warnings"]), big["warnings"])
+check("警告点名了那两格",
+      any("9007199254740993" in w for w in big["warnings"]), big["warnings"])
+safe = parse_text("x\tid\n1\t9007199254740992\n2\t42\n")
+check("恰好能表示的 2^53 不警告",
+      not any("超过 2^53" in w for w in safe["warnings"]), safe["warnings"])
+floats = parse_text("x\tv\n1\t9.99e307\n2\t1e300\n")
+check("浮点写法不报超精度整数",
+      not any("超过 2^53" in w for w in floats["warnings"]), floats["warnings"])
+
+print()
 if fails:
     print("FAILED (%d): %s" % (len(fails), ", ".join(fails)))
     sys.exit(1)

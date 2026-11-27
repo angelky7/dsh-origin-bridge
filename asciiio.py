@@ -417,6 +417,10 @@ _CELL_DECCOMA_AMBIG = re.compile(r"^[+-]?\d{1,3},\d{3}$")
 # 千分位点 + 小数逗号（欧陆写法）：1.234,5 -> 1234.5。老代码两个方向都解不出。
 _CELL_EU_THOUSANDS = re.compile(r"^[+-]?\d{1,3}(?:\.\d{3})+,\d+$")
 _CELL_PAREN = re.compile(r"^\((%s)\)$" % _NUM_SRC)                     # "(500)"
+# A zero-padded integer is almost always a code (sample 007, lot 0123), and parsing it
+# as a number silently eats the leading zeros.
+_CELL_LEADZERO = re.compile(r"^[+-]?0\d+$")                            # "007"
+_INT_LITERAL = re.compile(r"^[+-]?\d+$")                               # no dot/exponent
 
 CELL_KIND_NOTES = {
     "检测限": "第 %d 列 %r 有 %d 个检测限标记（例如 %r），已按边界值代入",
@@ -434,6 +438,8 @@ CELL_KIND_NOTES = {
     "标记后缀": "第 %d 列 %r 有 %d 个带 * / † 标记的值（例如 %r），已按数值本身代入",
     "括号负数": "第 %d 列 %r 有 %d 个用括号表示负数的写法（例如 %r），已取负值",
     "溢出": "第 %d 列 %r 有 %d 个数值超出浮点范围（例如 %r），已按缺值处理",
+    "超精度整数": "第 %d 列 %r 有 %d 个超过 2^53 的整数（例如 %r）：double 存不下这么多位，"
+                  "低位会被舍入；样本号/批号/时间戳这类编号请写成带前导零的编码或文本列",
     # 非空、不是缺值标记、又谁都匹配不上：这些格子必须和 NA/- 区分开，否则
     # "#VALUE!"、"<LOD"、"2.5 V rms" 都变成静默空洞，列里少几个人都不知道。
     "无法解析": "第 %d 列 %r 有 %d 个格子无法解析（既不是数字也不是缺值标记，例如 %r），"
@@ -481,7 +487,24 @@ def cell_number(cell, decimal_comma=False):
     except ValueError:
         pass
     else:
-        return (value, None) if _finite(value) else (None, "溢出")
+        if not _finite(value):
+            return None, "溢出"
+        # Doubles hold 53 bits of integer exactly. A 16+ digit sample number / batch
+        # id / timestamp parses fine and then lands 1 or 21 units off: measured
+        # 2026-11-27, 9007199254740993 became ...992 and 1234567890123456789 became
+        # ...568e18, both with no warning at all.
+        if _INT_LITERAL.match(text):
+            try:
+                as_int = int(text)
+            except ValueError:
+                as_int = None
+            # Compare the literal's exact integer with what the double really holds
+            # (int(value) is exact for any finite float). float(as_int) == value would
+            # be true both times, because the rounding happens on the same side:
+            # 9007199254740993 and ...992 both become the same double (measured).
+            if as_int is not None and int(value) != as_int:
+                return value, "超精度整数"
+        return value, None
     if _CELL_THOUSANDS.match(text):
         value = _to_float(text.replace(",", ""))
         return (value, "千分位") if _finite(value) else (None, "溢出")
@@ -678,10 +701,12 @@ def parse(path, comment=None):
     columns = []
     for c in range(width):
         vals = []
+        raws = []
         kinds = {}
         for row in body:
             cell = row[c].strip()
             value, kind = cell_number(cell, decimal_comma=decimal_comma)
+            raws.append(cell)
             if kind:
                 if kind in kinds:
                     kinds[kind][0] += 1
@@ -703,12 +728,32 @@ def parse(path, comment=None):
                             "如果它是行标签/文本列属正常，要画它请选别的列"
                             % (c + 1, name, len(body)))
             continue
+        # A column of CODES is not a number column. "007" parses as 7 by every rule,
+        # but a sample/lot ID that comes back as 7 has been silently changed — measured
+        # 2026-11-27: a column of 007/0123 imported as 7/123 with no warning at all.
+        # When EVERY real token is a leading-zero code, the column is marked as text so
+        # the importer can keep the zeros; a mixed column stays numeric and says so.
+        tokens = [t for t in raws if t and t.upper() not in _MISSING_TOKENS
+                  and not _CELL_DECCOMA.match(t)]
+        lead = [t for t in tokens if _CELL_LEADZERO.match(t)]
+        is_code = bool(tokens) and len(lead) == len(tokens)
+        if is_code:
+            warnings.append(
+                "第 %d 列 %r 全是带前导零的编号（例如 %r），已按文本列导入以保住前导零；"
+                "要当数值用请先在源文件里去掉前导零" % (c + 1, name, lead[0]))
+        elif lead:
+            warnings.append(
+                "第 %d 列 %r 里有 %d 个带前导零的数值（例如 %r），已按数字导入——"
+                "前导零会丢；那是编号就把整列都写成带前导零的编码，或改列名说明"
+                % (c + 1, name, len(lead), lead[0]))
         columns.append({
             "index": c + 1,
             "name": name,
             "units": units[c] or "",
             "values": vals,
             "numeric_rows": live,
+            "kind": "code" if is_code else "numeric",
+            **({"text_values": raws} if is_code else {}),
         })
     if not columns:
         raise ValueError("解析后没有任何有效数值列：%s" % path)

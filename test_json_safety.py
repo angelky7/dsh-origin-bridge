@@ -43,6 +43,15 @@ def strict(text):
     return json.loads(text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
 
 
+def code_of_engine(fn):
+    import originlab as _engine
+    try:
+        fn()
+    except _engine.OriginError as exc:
+        return exc.code
+    return "no-raise"
+
+
 def main():
     # ------------------------------------------------------- sanitize() mapping
     ok("inf -> None", ol.sanitize(INF) is None, ol.sanitize(INF))
@@ -322,6 +331,40 @@ def main():
     # JSON Schema counts 1600.0 as an integer; a model computing a width sends one.
     ok("1600.0 is accepted as an integer", code_for("origin_export", {"width": 1600.0}) == "no-raise")
     ok("1600.5 is still rejected", code_for("origin_export", {"width": 1600.5}) == "bad_arguments")
+
+    # ------------------------------------------------ origin_write's two shapes
+    # Giving both used to keep `rows` and silently drop `columns` (measured: a sheet
+    # with only the header pair, answered ok).
+    def write_code(args):
+        try:
+            srv._write(args)
+        except srv.originlab.OriginError as exc:
+            return exc.code
+        return "no-raise"
+
+    ok("columns + rows together is refused",
+       write_code({"columns": {"A": [1, 2]}, "rows": [[3, 4]], "headers": ["P", "Q"]})
+       == "bad_arguments", write_code({"columns": {"A": [1, 2]}, "rows": [[3, 4]]}))
+    ok("headers without rows is refused",
+       write_code({"headers": ["A"]}) == "bad_arguments")
+
+    # ------------------------------------------------ zero is not "not given"
+    # style's numeric parameters used falsy sentinels, so symbol_interior=0 and
+    # transparency=0 never reached the setter. 0 must now pass validation as a value.
+    ok("symbol_interior=0 is a real value",
+       code_for("origin_style", {"graph": "gr-1", "symbol_interior": 0}) == "no-raise")
+    ok("transparency=0 is a real value",
+       code_for("origin_style", {"graph": "gr-1", "transparency": 0}) == "no-raise")
+    # Ranges are enforced by the engine before any COM round trip (schema validation
+    # deliberately only checks types), so 4 / -3 cost nothing and touch nothing.
+    ok("symbol_interior=4 is refused by the engine",
+       code_of_engine(lambda: engine.style("gr-1", symbol_interior=4)) == "bad_arguments")
+    ok("a negative symbol_size is refused by the engine",
+       code_of_engine(lambda: engine.style("gr-1", symbol_size=-3)) == "bad_arguments")
+    ok("an unknown colour name is refused by the engine",
+       code_of_engine(lambda: engine.style("gr-1", color="notacolor")) == "bad_arguments")
+    ok("transparency=101 is refused by the engine",
+       code_of_engine(lambda: engine.style("gr-1", transparency=101)) == "bad_arguments")
 
     # ------------------------------------------------ --tools under a legacy console
     # print() used sys.stdout's locale code page: cp1252 either mojibaked a UTF-8

@@ -68,8 +68,9 @@ def claimed_numbers(readme):
         for m in re.finditer(r"test_%s\.py\s*#\s*(\d+)\s*(?:项|checks)" % label, text):
             nums.append(int(m.group(1)))
         per_suite[label] = nums
-    for mod in ("smoke_test", "edge_checks"):
-        label = "smoke" if mod == "smoke_test" else "edge"
+    for mod in ("smoke_test", "edge_checks", "fidelity_check"):
+        label = {"smoke_test": "smoke", "edge_checks": "edge",
+                 "fidelity_check": "fidelity"}[mod]
         per_suite[label] = [int(m.group(1)) for m in
                             re.finditer(r"%s\.py\s*#\s*(\d+)\s*(?:项|checks)" % mod, text)]
     totals = []

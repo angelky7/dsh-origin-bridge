@@ -1322,6 +1322,10 @@ def _col_index(ws, col):
         raise OriginError("sheet_empty", "这张工作表没有任何列，句柄可能已失效：%s"
                           % (_safe(lambda: ws.name, "?"),),
                           ["origin_inspect 看当前页面", "重新 origin_import 或 origin_write 拿新句柄"])
+    if isinstance(col, str) and col.strip().isdigit():
+        # "2" is what a model sends for a column number surprisingly often; the
+        # error used to say "找不到列 '2'，实际列名：[...]", pointing at the wrong thing.
+        col = int(col.strip())
     idx = int(col) if isinstance(col, float) and float(col).is_integer() else (
         int(col) if isinstance(col, int) else None)
     if idx is not None:
@@ -1335,10 +1339,20 @@ def _col_index(ws, col):
             return idx
         raise OriginError("bad_column", "列号 %s 超出范围（共 %d 列）" % (col, ncol),
                           ["列号从 1 开始，或用列名字符串"])
-    for i in range(ncol):
-        if str(_safe(lambda i=i: ws.get_label(i, "L"), "")).strip().lower() == str(col).strip().lower():
-            return i
+    hits = [i for i in range(ncol)
+            if str(_safe(lambda i=i: ws.get_label(i, "L"), "")).strip().lower()
+            == str(col).strip().lower()]
+    if len(hits) == 1:
+        return hits[0]
     names = [_safe(lambda i=i: ws.get_label(i, "L"), "") for i in range(ncol)]
+    if len(hits) > 1:
+        # Two columns can share a long name (origin_write(headers=["A","A"]) does).
+        # Taking the first one silently is how a model reads the wrong column.
+        raise OriginError("bad_column",
+                          "列名 %r 对应多列（第 %s 列），没法确定是哪一列"
+                          % (col, ", ".join(str(h + 1) for h in hits)),
+                          ["改用列号（1 起始）：%s" % ", ".join(str(h + 1) for h in hits),
+                           "或先 origin_read_sheet 看这些列的 sample 与值"])
     raise OriginError("bad_column", "找不到列 %r，实际列名：%s" % (col, names))
 
 
@@ -1378,9 +1392,14 @@ def _sheet_info(ws):
     rows = int(_safe(lambda: ws.rows, 0) or 0)
     cols = int(_safe(lambda: ws.cols, 0) or 0)
     nm = _safe(lambda: ws.name, "")
+    # Bind under the BOOK name: that is what origin_close_pages enumerates, so the
+    # handle table can be cleaned when a page is closed. Binding the sheet name left
+    # every ws handle dangling after a close (measured 2026-11-27).
+    book = _safe(lambda: ws.get_book().name, "") or nm
     return {
-        "worksheet": _bind("ws", ws, nm),
+        "worksheet": _bind("ws", ws, book),
         "name": nm,
+        "book": book,
         "rows": rows,
         "cols": cols,
         "columns": [{"index": i + 1,
@@ -1728,14 +1747,103 @@ def read_file(path, comment=None):
                           ["确认文件里有数值行", "给 comment 指定实际的注释前缀"])
     # Three raw values per column: enough for the model to spot a shifted column or a
     # column that parsed to nothing, without putting the whole dataset in context.
+    # A code column shows its raw text ("007"), because that is what will be imported
+    # and because "7" would answer the wrong question.
     parsed["columns"] = [
-        dict({k: v for k, v in c.items() if k != "values"},
-             sample=(c.get("values") or [])[:3])
+        dict({k: v for k, v in c.items() if k not in ("values", "text_values")},
+             sample=((c.get("text_values") or [])[:3]
+                     if c.get("kind") == "code" else (c.get("values") or [])[:3]))
         for c in parsed["columns"]]
     parsed["sample_note"] = ("sample 是每列前 3 个原始值（缺值为 null），只用来抽查解析是否正确；"
-                             "完整数据用 origin_import 进 Origin")
+                            "kind=code 的列显示的是原文本（前导零会被保住）；"
+                            "完整数据用 origin_import 进 Origin")
     parsed["proof_level"] = "verified"
     return sanitize(parsed)
+
+
+def _xlsx_notes(path):
+    """What an .xlsx will NOT import faithfully, read straight from the container.
+
+    Measured 2026-11-27 with originpro 1.1.15 / OriginPro 2024:
+      * a formula cell with no cached <v> (Excel re-saved it without values) imports as
+        0 — a computed column silently becomes zeros;
+      * only the FIRST sheet is imported and the others are not mentioned at all;
+      * a date cell imports as a Julian day (2460310 for 2024-01-01), not as Origin's
+        serial (45292), so the column reads as a meaningless seven-digit number.
+
+    None of that is visible from the sheet afterwards, so the notes are produced here,
+    before the import, from the same file Origin is about to read. Pure stdlib
+    (zipfile + ElementTree): no Excel, no COM, and it cannot fail the import.
+    """
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    notes = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            sheets = []
+            if "xl/workbook.xml" in names:
+                root = ET.fromstring(z.read("xl/workbook.xml"))
+                sheets = [s.get("name") or "?"
+                          for s in root.iter(NS + "sheet")]
+            # Which style ids are dates?
+            date_styles = set()
+            if "xl/styles.xml" in names:
+                sroot = ET.fromstring(z.read("xl/styles.xml"))
+                custom = {}
+                for fmt in sroot.iter(NS + "numFmt"):
+                    fid = fmt.get("numFmtId")
+                    code = (fmt.get("formatCode") or "").lower()
+                    if fid and any(tok in code for tok in ("yy", "dd", "mm/", "hh",
+                                                           "ss", "d:", "m/d")):
+                        custom[fid] = True
+                builtin_dates = {str(i) for i in list(range(14, 23)) + list(range(45, 48))}
+                xfs = sroot.find(NS + "cellXfs")
+                for idx, xf in enumerate(list(xfs) if xfs is not None else []):
+                    fid = xf.get("numFmtId") or "0"
+                    if fid in builtin_dates or custom.get(fid):
+                        date_styles.add(str(idx))
+            first = None
+            for cand in ("xl/worksheets/sheet1.xml",):
+                if cand in names:
+                    first = cand
+            if first is None:
+                worksheets = sorted(n for n in names
+                                    if n.startswith("xl/worksheets/sheet")
+                                    and n.endswith(".xml"))
+                first = worksheets[0] if worksheets else None
+            blank_formulas = 0
+            date_cells = 0
+            if first:
+                root = ET.fromstring(z.read(first))
+                for cell in root.iter(NS + "c"):
+                    has_f = cell.find(NS + "f") is not None
+                    v = cell.find(NS + "v")
+                    # openpyxl (and Excel after "save without calculating") writes an
+                    # EMPTY <v></v> next to the formula, so "no <v> at all" is too
+                    # narrow a test — measured 2026-11-27.
+                    cached = v is not None and (v.text or "").strip() != ""
+                    if has_f and not cached:
+                        blank_formulas += 1
+                    if (cell.get("s") or "") in date_styles:
+                        date_cells += 1
+    except Exception as exc:            # a malformed container must not block the import
+        return ["读不了这个 Excel 容器来做预览检查（%s）；导入结果以 Origin 实际读到的为准"
+                % str(exc)[:80]]
+    if len(sheets) > 1:
+        notes.append("这个文件有 %d 个工作表（%s），origin_import 只导第一个：%s；"
+                     "其余的要另存成单独文件再导"
+                     % (len(sheets), ", ".join(sheets[:6]), sheets[0]))
+    if blank_formulas:
+        notes.append("有 %d 个公式单元格没有缓存值（Excel 存盘时没算出来），导入后是 0 而不是公式结果："
+                     "先在 Excel 里打开并另存一次，或把结果粘成数值" % blank_formulas)
+    if date_cells:
+        notes.append("有 %d 个日期单元格：Origin 的自动导入会把它当成序列号（儒略日，例如 2024-01-01 "
+                     "= 2460310），不是 Origin 的日期序号 45292；要真日期请先在 Excel 里转成文本"
+                     % date_cells)
+    return notes
 
 
 def _import_ascii(op, path, book_name, parsed):
@@ -1744,7 +1852,18 @@ def _import_ascii(op, path, book_name, parsed):
     ws.cols = max(1, len(parsed["columns"]))
     for i, col in enumerate(parsed["columns"]):
         axis = "X" if i == 0 else "Y"
-        ws.from_list(i, col["values"], lname=col["name"], units=col["units"], axis=axis)
+        if col.get("kind") == "code" and col.get("text_values"):
+            # Zero-padded codes stay text. Setting the column's data format to text
+            # (1) BEFORE writing is the only thing that works: measured 2026-11-27,
+            # from_list(["007"]) alone stores 7.0 (Origin coerces numeric-looking
+            # strings), while SetDataFormat(1) then from_list keeps '007'. The LabTalk
+            # route (`lt_exec("wks.col1.type=1")`) returns True and does nothing —
+            # another instance of that trap.
+            _safe(lambda: ws.obj.Columns[i].SetDataFormat(1))
+            ws.from_list(i, [("" if not t else str(t)) for t in col["text_values"]],
+                         lname=col["name"], units=col["units"], axis=axis)
+        else:
+            ws.from_list(i, col["values"], lname=col["name"], units=col["units"], axis=axis)
     return ws
 
 
@@ -1769,7 +1888,12 @@ def import_file(path, book_name=""):
             cols.append((decoded["y"]["name"] or "Y", series["y"], "Y"))
             ws.cols = len(cols)
             for i, (label, values, axis) in enumerate(cols):
-                ws.from_list(i, values, lname=label, axis=axis,
+                # binio names its columns "E / V" / "I / A". Writing that whole string
+                # as the long name left the Units row empty (measured 2026-11-27), so
+                # the unit moved into the name and axis titles read "E / V" instead of
+                # the "E" + units "V" every Origin sheet uses.
+                lname, units = asciiio.split_name_units(label)
+                ws.from_list(i, values, lname=lname or label, units=units, axis=axis,
                              comments="%s %s" % (decoded["technique"], decoded["technique_name"]))
             info = _sheet_info(ws)
             info.update({"source": path, "format": ext, "channel": "binio",
@@ -1799,14 +1923,24 @@ def import_file(path, book_name=""):
                          "units": [c["units"] for c in parsed["columns"]]})
             return sanitize(info)
 
+        # Look inside the container first: formulas without cached values import as 0,
+        # extra sheets are dropped, and dates arrive as Julian days. All silent.
+        pre_notes = _xlsx_notes(path) if ext == ".xlsx" else []
         ws = op.new_sheet(lname=book_name or "")
-        ws.from_file(path)
+        try:
+            ws.from_file(path)
+        except Exception as exc:            # noqa: BLE001
+            raise OriginError("import_failed", "Origin 读这个表格时报错：%s" % str(exc)[:140],
+                              ["确认文件没被占用、不是改了扩展名的另一种格式",
+                               "在 Excel 里另存为 .xlsx 再试"])
         info = _sheet_info(ws)
         if not info["rows"]:
             raise OriginError("import_empty", "读进来了但是 0 行：%s" % path,
-                              ["自研解析器也失败了：%s" % (parsed or {}).get("fallback_reason", "见上"),
-                               "确认文件里有数值行，或改用 origin_read_file 先看结构"])
-        warns = []
+                              pre_notes + [
+                                  "确认文件里有数值行",
+                                  "二进制 .xls（BIFF）没有自研解析器，先另存成 .xlsx 或 .csv",
+                                  "先 origin_read_file 看文本文件的结构"])
+        warns = list(pre_notes)
         if not _numeric_columns(ws):
             # Origin happily turns prose into a one-row text sheet; saying rows=1
             # and calling it a success is how a bad file reaches a plot step.
@@ -1921,6 +2055,9 @@ def _cell_text(value):
     if isinstance(value, float):
         if value != value or value in (_INF, -_INF):
             return ""
+        if value == 0.0:
+            # int(-0.0) is 0, which would drop the sign the worksheet really holds.
+            return "-0" if math.copysign(1.0, value) < 0 else "0"
         if float(value).is_integer() and abs(value) < 1e15:
             return str(int(value))
         return repr(value)
@@ -1958,6 +2095,37 @@ def _unique_headers(names, cols):
         seen[name] = True
         out.append(name)
     return out, notes
+
+
+def _sheet_by_name(op, ref):
+    """Resolve a worksheet by book/sheet name on a project we did not create.
+
+    Accepts "Book1", "Sheet1", "Book1/Sheet1" and Origin's own "[Book1]Sheet1".
+    Returns None when nothing matches, so the caller can answer worksheet_not_found
+    with the name it tried instead of silently working on the active sheet.
+    """
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    name = ref.strip()
+    cands = []
+    if name.startswith("[") and "]" in name:
+        cands.append(name)                                   # [Book1]Sheet1
+    if "/" in name:
+        book, _, sheet = name.partition("/")
+        cands.insert(0, "[%s]%s" % (book.strip(), sheet.strip()))
+    cands += [name, "[%s]1" % name]
+    for cand in cands:
+        got = _safe(lambda c=cand: op.find_sheet("w", c), None)
+        if got is not None:
+            return got
+    # A bare SHEET name is not resolvable through find_sheet (that wants [book]sheet or
+    # a book name), so scan the workbooks: "Sheet1" is the name every tool reports for
+    # a freshly imported sheet, and it must be reachable.
+    for book in list(_safe(lambda: op.pages("w"), []) or []):
+        for sheet in list(_safe(lambda b=book: list(b), []) or []):
+            if _safe(lambda s=sheet: s.name, "") == name:
+                return sheet
+    return None
 
 
 def _check_data_file(target, encoding, delim, header, expected_rows, checkpoints):
@@ -1999,12 +2167,23 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
     FULL sheet out and the file is re-read to prove it. Column labels, units and
     display formats come back with every column so the model can tell a numeric
     column from a text one and a date from its serial number.
+
+    `worksheet` also accepts a NAME: a handle from this session, or "Book1",
+    "Sheet1", "Book1/Sheet1", or an Origin range like "[Book1]Sheet1". That is what
+    makes an opened project readable — until 0.4.23 every tool only resolved handles,
+    so after origin_open (which correctly clears the handle table) there was no way to
+    reach the sheets that came with it, while the README advertised exactly that.
     """
-    ws = _resolve("ws", worksheet)
-    if ws is None:
-        raise OriginError("worksheet_not_found", "工作表句柄无效：%s" % worksheet,
-                          ["origin_inspect 看当前页面",
-                           "重新 origin_import / origin_write 拿新句柄"])
+    ws = _resolve("ws", worksheet)      # fast path: a live handle, no COM needed
+    if ws is None and re.match(r"^ws-\d+$", str(worksheet or "")):
+        # A handle-shaped ref that we no longer hold is stale (the page was closed or
+        # the project was replaced). Failing here is honest and costs no COM call, and
+        # it keeps name lookup from ever "finding" something called "ws-42".
+        raise OriginError("worksheet_not_found",
+                          "这个工作表句柄已失效：%s（页面被关闭，或工程被换掉了）" % worksheet,
+                          ["origin_inspect 看当前页面清单",
+                           "重新 origin_import / origin_write 拿新句柄",
+                           "也可以按名字读：Book1 / Sheet1 / [Book1]Sheet1"])
     fmt = str(fmt or "csv").lstrip(".").lower()
     if fmt not in _DATA_FMTS:
         raise OriginError("bad_format", "fmt 只支持 csv/tsv/txt，收到 %r" % (fmt,),
@@ -2026,6 +2205,18 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
                           ["要看全部数据就传 path 导出成文件，别把整张表塞进对话框"])
 
     def run():
+        nonlocal ws
+        if ws is None:
+            # On the COM thread, resolve a name instead of a handle.
+            ws = _sheet_by_name(origin(), worksheet)
+        if ws is None:
+            raise OriginError(
+                "worksheet_not_found",
+                "找不到这张工作表：%r（既不是本会话发出的句柄，也查不到这个名字）"
+                % (worksheet,),
+                ["origin_inspect 看当前页面清单（含每页的名字）",
+                 "名字写法：Book1 / Sheet1 / Book1/Sheet1 / [Book1]Sheet1",
+                 "或重新 origin_import / origin_write 拿一个新句柄"])
         n_cols = int(_safe(lambda: ws.cols, 0) or 0)
         if n_cols == 0:
             raise OriginError("sheet_empty", "这张工作表没有任何列：%s"
@@ -2097,8 +2288,10 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
                 sample_display[headers[k]] = shown
 
         out = {
-            "worksheet": _bind("ws", ws, _safe(lambda: ws.name, "")),
+            "worksheet": _bind("ws", ws, _safe(lambda: ws.get_book().name, "")
+                               or _safe(lambda: ws.name, "")),
             "name": _safe(lambda: ws.name, ""),
+            "book": _safe(lambda: ws.get_book().name, ""),
             "rows": n_rows,
             "cols": len(idxs),
             "columns": [{"index": idxs[k] + 1, "name": headers[k],
@@ -2362,7 +2555,20 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
         # add_plot path used to return a Plot object and still draw an empty 0..1 axis.
         x_from = _safe(lambda: lay.xlim[0])
         x_to = _safe(lambda: lay.xlim[1])
-        xvals = _safe(lambda: [v for v in ws.to_list(xi) if v is not None], [])
+        # Only numbers can be an axis. A text/code column (an imported "007" lot code) used
+        # to reach max()/min() below and surface as an internal error instead of an
+        # answer.
+        raw_x = _safe(lambda: list(ws.to_list(xi)), []) or []
+        xvals = [v for v in raw_x
+                 if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v]
+        if raw_x and not xvals:
+            raise OriginError(
+                "plot_non_numeric_x",
+                "x 指定的第 %d 列 %r 一个数值都没有（%d 个值全是文本）：文本列当不了轴"
+                % (xi + 1, _safe(lambda: ws.get_label(xi, "L"), ""), len(raw_x)),
+                ["origin_read_sheet 看这列到底是什么值",
+                 "先把分类编码成数字（origin_formula，例如 Col(2)）",
+                 "或者换一个数值列当 x"])
         span = {"x_axis_from": x_from, "x_axis_to": x_to, "graph_page": gr.name,
                 "layer": int(layer), "plots_in_layer": drawn}
         if xvals and x_from is not None and x_to is not None:
@@ -2395,17 +2601,146 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
     return call(run)
 
 
+# A small CSS table with the names lab plots actually use. Origin's own setter accepts
+# a palette that is NOT the CSS one: measured 2026-11-27, p.color = "navy" gives
+# (0,0,128) and "#123456" gives (18,52,86), but "lightblue" / "darkred" / "gold" /
+# anything unknown silently become BLACK (0,0,0). So we translate the name ourselves,
+# hand Origin a hex string (the form it provably honours), and compare the readback.
+_COLOR_NAMES = {
+    "black": (0, 0, 0), "white": (255, 255, 255), "red": (255, 0, 0),
+    "green": (0, 128, 0), "lime": (0, 255, 0), "blue": (0, 0, 255),
+    "yellow": (255, 255, 0), "cyan": (0, 255, 255), "aqua": (0, 255, 255),
+    "magenta": (255, 0, 255), "fuchsia": (255, 0, 255), "gray": (128, 128, 128),
+    "grey": (128, 128, 128), "silver": (192, 192, 192), "maroon": (128, 0, 0),
+    "olive": (128, 128, 0), "navy": (0, 0, 128), "teal": (0, 128, 128),
+    "purple": (128, 0, 128), "orange": (255, 165, 0), "gold": (255, 215, 0),
+    "pink": (255, 192, 203), "brown": (165, 42, 42), "darkred": (139, 0, 0),
+    "darkgreen": (0, 100, 0), "darkblue": (0, 0, 139), "darkcyan": (0, 139, 139),
+    "darkorange": (255, 140, 0), "darkmagenta": (139, 0, 139),
+    "lightblue": (173, 216, 230), "lightgreen": (144, 238, 144),
+    "lightgray": (211, 211, 211), "lightgrey": (211, 211, 211),
+    "lightyellow": (255, 255, 224), "lightcyan": (224, 255, 255),
+    "lightpink": (255, 182, 193), "steelblue": (70, 130, 180),
+    "royalblue": (65, 105, 225), "skyblue": (135, 206, 235),
+    "firebrick": (178, 34, 34), "crimson": (220, 20, 60),
+    "indigo": (75, 0, 130), "violet": (238, 130, 238),
+    "salmon": (250, 128, 114), "coral": (255, 127, 80),
+    "chocolate": (210, 105, 30), "tan": (210, 180, 140),
+    "beige": (245, 245, 220), "ivory": (255, 255, 240),
+    "khaki": (240, 230, 140), "turquoise": (64, 224, 208),
+    "slategray": (112, 128, 144), "slategrey": (112, 128, 144),
+    "dimgray": (105, 105, 105), "dimgrey": (105, 105, 105),
+    "aliceblue": (240, 248, 255), "azure": (240, 255, 255),
+}
+
+
+def _rgb_of(text):
+    """Color text -> (r, g, b), or None when it cannot be resolved honestly.
+
+    Accepts #RRGGBB, #RGB, "r,g,b", and the CSS names above. Anything else returns
+    None so the caller can answer bad_arguments instead of silently painting black.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("#"):
+        body = raw[1:]
+        if len(body) == 3 and all(c in "0123456789abcdefABCDEF" for c in body):
+            return tuple(int(c * 2, 16) for c in body)
+        if len(body) == 6 and all(c in "0123456789abcdefABCDEF" for c in body):
+            return tuple(int(body[i:i + 2], 16) for i in (0, 2, 4))
+        return None
+    if "," in raw:
+        parts = [p.strip() for p in raw.split(",")]
+        if len(parts) == 3:
+            try:
+                vals = tuple(int(round(float(p))) for p in parts)
+            except ValueError:
+                return None
+            if all(0 <= v <= 255 for v in vals):
+                return vals
+        return None
+    return _COLOR_NAMES.get(raw.lower())
+
+
+def _close(a, b, tol=1e-6):
+    """Numeric comparison with a relative tolerance (Origin rounds/clamps floats)."""
+    try:
+        fa, fb = float(a), float(b)
+    except (TypeError, ValueError):
+        return a == b
+    if fa != fa or fb != fb:
+        return fa != fa and fb != fb
+    return abs(fa - fb) <= tol * max(1.0, abs(fa), abs(fb))
+
+
+def _close_seq(got, want, tol=1e-6):
+    try:
+        got, want = list(got), list(want)
+    except TypeError:
+        return False
+    return len(got) == len(want) and all(_close(a, b, tol) for a, b in zip(got, want))
+
+
+def _plot_rgb(plot):
+    """A Plot's colour readback as (r, g, b), tolerating tuple or string forms."""
+    raw = _safe(lambda: plot.color)
+    if isinstance(raw, str):
+        return _rgb_of(raw)
+    try:
+        vals = tuple(int(round(float(v))) for v in raw)
+    except (TypeError, ValueError):
+        return None
+    return vals if len(vals) == 3 else None
+
+
 def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_scale="",
-          xlim=None, ylim=None, xtick=0.0, ytick=0.0, color="", symbol_kind=0,
-          symbol_size=0.0, symbol_interior=0, line_width=0.0, transparency=0.0,
-          fill_area=False):
+          xlim=None, ylim=None, xtick=None, ytick=None, color="", symbol_kind=None,
+          symbol_size=None, symbol_interior=None, line_width=None, transparency=None,
+          fill_area=None):
     """Apply edits and read every one of them back.
 
-    Plot exposes getters (color/symbol_kind/symbol_size/...), so a style op is
-    only reported as applied when the value comes back; the old version trusted
-    setattr and could claim success on a silent no-op.
+    Plot exposes getters (color/symbol_kind/symbol_size/...), so a style op is only
+    reported as applied when the value comes back AND matches the request. Two
+    measured holes this closes (2026-11-27):
+
+    * every numeric/boolean parameter used a falsy sentinel (`if transparency:`), so
+      `0` and `False` were indistinguishable from "not given": asking for
+      `symbol_interior=0` or `transparency=0` did nothing at all and still reported
+      `applied: []`. They default to None now.
+    * `attempt(..., expect=None)` — which was the case for xlim/ylim/xtick/ytick,
+      color, symbol_size, transparency and fill_area — set `ok = True` unconditionally.
+      Measured: `transparency=101` (Origin clamps to 1), `symbol_size=-3` (becomes
+      128.072), `xlim=[0,0]` (becomes 0..1), `color="lightblue"` (painted BLACK) and a
+      fill that has no getter all came back as `applied` with `proof_level: verified`.
+      Every one of them is compared now, or explicitly marked unverifiable.
     """
     series = 0 if series is None else int(series)
+    # Validate BEFORE the COM round trip: a bad value should cost nothing and must not
+    # be able to touch the graph at all.
+    if color and _rgb_of(color) is None:
+        raise OriginError(
+            "bad_arguments",
+            "颜色 %r 认不出来：不认识的色名会被 Origin 静默画成黑色" % color,
+            ["给 #RRGGBB 或 r,g,b，例如 #1f77b4 / 31,119,180",
+             "或用常见色名（red, blue, navy, lightblue, orange…）",
+             "可用色名：%s" % ", ".join(sorted(_COLOR_NAMES))])
+    for label, value, low, high in (
+        ("line_width", line_width, 0, None),
+        ("symbol_size", symbol_size, 0, None),
+        ("symbol_interior", symbol_interior, 0, 3),
+        ("transparency", transparency, 0, 100),
+        ("xtick", xtick, 0, None),
+        ("ytick", ytick, 0, None),
+    ):
+        if value is None:
+            continue
+        num = float(value)
+        if num != num or (low is not None and num < low) or (high is not None and num > high):
+            span = ("必须大于 %s" % low) if high is None else ("只能是 %s–%s" % (low, high))
+            raise OriginError("bad_arguments", "%s %s，收到 %r" % (label, span, value),
+                              ["要不改这项就别传它"])
+    rgb_want = _rgb_of(color) if color else None
 
     def run():
         op = origin()
@@ -2417,19 +2752,24 @@ def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_sca
         except Exception:
             raise OriginError("bad_layer", "图页 %s 没有第 %d 层" % (gr.name, layer),
                               ["先用 origin_inspect 看层数"])
-        applied, failed = [], []
+        applied, failed, unverified = [], [], []
 
-        def attempt(desc, setter, getter=None, expect=None):
+        def attempt(desc, setter, getter=None, expect=None, tol=1e-6):
             try:
                 setter()
             except Exception as exc:
-                failed.append({"op": desc, "error": str(exc)[:120]})
+                failed.append({"op": desc, "error": str(exc)[:120],
+                               **({} if expect is None else {"wanted": expect})})
                 return
             if getter is None:
-                applied.append({"op": desc, "readback": None})
+                # No getter means no evidence. Record it as applied-but-unverified so
+                # a caller can never read proof_level "verified" out of it.
+                unverified.append({"op": desc, "readback": None,
+                                   "why": "这个属性没有读回接口，无法证明它生效了"})
                 return
             got = _safe(getter)
-            ok = True if expect is None else (got == expect)
+            ok = True if expect is None else _close_seq(got, expect, tol) \
+                if isinstance(expect, (list, tuple)) else _close(got, expect, tol)
             (applied if ok else failed).append({"op": desc, "readback": got,
                                                 **({} if ok else {"wanted": expect})})
 
@@ -2453,17 +2793,33 @@ def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_sca
                                   ["可选 %s" % sorted(SCALE_TYPES)])
             attempt("y_scale", lambda: setattr(lay, "yscale", SCALE_NAMES[want]),
                     lambda: lay.yscale, want)
-        if xlim:
-            attempt("xlim", lambda: lay.set_xlim(*_pair(xlim)), lambda: lay.xlim)
-        if ylim:
-            attempt("ylim", lambda: lay.set_ylim(*_pair(ylim)), lambda: lay.ylim)
-        if xtick:
-            attempt("xtick", lambda: lay.set_xlim(step=xtick), lambda: lay.xlim)
-        if ytick:
-            attempt("ytick", lambda: lay.set_ylim(step=ytick), lambda: lay.ylim)
+        if xlim is not None:
+            want = _pair(xlim)[:2]
+            attempt("xlim", lambda: lay.set_xlim(*_pair(xlim)),
+                    lambda: list(lay.xlim)[:2], want)
+        if ylim is not None:
+            want = _pair(ylim)[:2]
+            attempt("ylim", lambda: lay.set_ylim(*_pair(ylim)),
+                    lambda: list(lay.ylim)[:2], want)
+        if xtick is not None:
+            step = float(xtick)
+            if step < 0:
+                raise OriginError("bad_arguments", "xtick 不能为负：%r" % xtick,
+                                  ["要不改刻度步长就别传 xtick；0 表示让 Origin 自定"])
+            attempt("xtick", lambda: lay.set_xlim(step=step),
+                    lambda: list(lay.xlim)[2], step)
+        if ytick is not None:
+            step = float(ytick)
+            if step < 0:
+                raise OriginError("bad_arguments", "ytick 不能为负：%r" % ytick,
+                                  ["要不改刻度步长就别传 ytick；0 表示让 Origin 自定"])
+            attempt("ytick", lambda: lay.set_ylim(step=step),
+                    lambda: list(lay.ylim)[2], step)
 
-        if series is not None and (color or symbol_kind or symbol_size or symbol_interior
-                                   or line_width or transparency or fill_area):
+        if series is not None and (color or symbol_kind is not None
+                                   or symbol_size is not None or symbol_interior is not None
+                                   or line_width is not None or transparency is not None
+                                   or fill_area is not None):
             plots = _safe(lambda: lay.plot_list(), []) or []
             if not plots:
                 failed.append({"op": "series", "error": "这一层里没有任何曲线（plot_list 为空）"})
@@ -2473,35 +2829,77 @@ def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_sca
             else:
                 p = plots[series]
                 if color:
-                    attempt("p%d.color" % series, lambda: setattr(p, "color", color),
-                            lambda: p.color)
-                if line_width:
+                    rgb = _rgb_of(color)
+                    if rgb is None:
+                        raise OriginError(
+                            "bad_arguments",
+                            "颜色 %r 认不出来：不认识的色名会被 Origin 静默画成黑色" % color,
+                            ["给 #RRGGBB 或 r,g,b，例如 #1f77b4 / 31,119,180",
+                             "或用常见色名（red, blue, navy, lightblue, orange…）",
+                             "可用色名：%s" % ", ".join(sorted(_COLOR_NAMES))])
+                    hexed = "#%02x%02x%02x" % rgb
+                    attempt("p%d.color" % series, lambda h=hexed: setattr(p, "color", h),
+                            lambda: _plot_rgb(p), rgb)
+                if line_width is not None:
                     # set_cmd("w=...") reads back unchanged: it is a dialog command,
                     # not a property write. set_float('line.width') is the real one.
+                    want = float(line_width)
+                    if want <= 0:
+                        raise OriginError("bad_arguments", "line_width 必须大于 0：%r" % line_width)
                     attempt("p%d.line.width" % series,
-                            lambda w=float(line_width): p.set_float("line.width", w),
+                            lambda w=want: p.set_float("line.width", w),
                             lambda: _round2(_safe(lambda: p.get_float("line.width"))),
-                            round(float(line_width), 2))
-                if symbol_kind:
-                    attempt("p%d.symbol_kind" % series, lambda: setattr(p, "symbol_kind", symbol_kind),
-                            lambda: p.symbol_kind, symbol_kind)
-                if symbol_size:
-                    attempt("p%d.symbol_size" % series, lambda: setattr(p, "symbol_size", symbol_size),
-                            lambda: p.symbol_size)
-                if symbol_interior:
+                            round(want, 2))
+                if symbol_kind is not None:
+                    attempt("p%d.symbol_kind" % series,
+                            lambda: setattr(p, "symbol_kind", int(symbol_kind)),
+                            lambda: p.symbol_kind, int(symbol_kind))
+                if symbol_size is not None:
+                    want = float(symbol_size)
+                    if want <= 0:
+                        raise OriginError("bad_arguments",
+                                          "symbol_size 必须大于 0：%r（Origin 会把负值变成 128.07）"
+                                          % symbol_size)
+                    attempt("p%d.symbol_size" % series,
+                            lambda w=want: setattr(p, "symbol_size", w),
+                            lambda: p.symbol_size, want)
+                if symbol_interior is not None:
+                    want = int(symbol_interior)
+                    if want < 0 or want > 3:
+                        raise OriginError("bad_arguments",
+                                          "symbol_interior 只能是 0/1/2/3，收到 %r" % symbol_interior,
+                                          ["0=无符号内部，1~3 是三种填充"])
                     attempt("p%d.symbol_interior" % series,
-                            lambda: setattr(p, "symbol_interior", symbol_interior),
-                            lambda: p.symbol_interior, symbol_interior)
-                if transparency:
-                    attempt("p%d.transparency" % series, lambda: setattr(p, "transparency", transparency),
-                            lambda: p.transparency)
-                if fill_area:
-                    attempt("p%d.fill_area" % series, lambda: p.set_fill_area(9, 9))
+                            lambda: setattr(p, "symbol_interior", want),
+                            lambda: p.symbol_interior, want)
+                if transparency is not None:
+                    want = float(transparency)
+                    if want < 0 or want > 100:
+                        raise OriginError("bad_arguments",
+                                          "transparency 是 0–100 的百分比，收到 %r"
+                                          "（Origin 会把 101 变成 1、-5 变成 95）" % transparency,
+                                          ["0 = 完全不透明，100 = 完全透明"])
+                    attempt("p%d.transparency" % series,
+                            lambda w=want: setattr(p, "transparency", w),
+                            lambda: p.transparency, want)
+                if fill_area is not None:
+                    # Origin has no getter for this (get_float('fill.area') is nan), so
+                    # it can be applied but never proven — say that instead of claiming
+                    # a verification that cannot exist.
+                    def set_fill(v=bool(fill_area)):
+                        if v:
+                            p.set_fill_area(9, 9)
+                        else:
+                            p.set_float("fill.area", 0.0)
+                    attempt("p%d.fill_area" % series, set_fill, None)
 
         out = {"graph": gr.name, "layer": layer, "series": series,
                "applied": applied, "failed": failed,
-               "proof_level": "verified" if applied and not failed else
-                              ("unverified" if not applied else "partial")}
+               "proof_level": "verified" if applied and not failed and not unverified
+                              else ("partial" if applied else "unverified")}
+        if unverified:
+            out["unverified"] = unverified
+            out["proof_level"] = "readback_only" if not failed else "partial"
         if failed:
             out["next_actions"] = ["读回不一致的项改用 origin_labtalk 走 LabTalk，或 origin_view 目视确认"]
         return sanitize(out)
@@ -2560,6 +2958,33 @@ def annotate(graph, labels=(), lines=(), layer=0):
                                   "%s 的每一项要是对象，如 {\"text\":..,\"x\":..,\"y\":..}；收到 %r"
                                   % (name, item),
                                   ["labels: [{\"text\":\"峰值\",\"x\":1.2,\"y\":30}]"])
+            if name == "labels":
+                # An empty text and a half-given position are client errors; they used
+                # to "succeed" by creating an invisible empty object.
+                if not str(item.get("text", "")).strip():
+                    raise OriginError("bad_arguments",
+                                      "labels 里有一项没有 text：%r" % (item,),
+                                      ["给 {\"text\":\"峰值\",\"x\":1.2,\"y\":30}"])
+                if item.get("x") is None or item.get("y") is None:
+                    raise OriginError("bad_arguments",
+                                      "labels 的 x 和 y 都要给：%r" % (item,),
+                                      ["坐标是数据坐标，可以用 origin_style xlim/ylim 先确认范围"])
+            else:
+                # Two accepted shapes: one coordinate (x=12 or y=50 -> a reference
+                # line) or a full segment x1/y1/x2/y2. Anything else is a client error,
+                # and it must be caught HERE: it used to pass validation, then fail
+                # inside the COM thread.
+                whole = all(k in item for k in ("x1", "y1", "x2", "y2"))
+                if not whole and item.get("x") is None and item.get("y") is None:
+                    raise OriginError("bad_arguments",
+                                      "lines 的每一项要有 x 或 y（参考线），或 x1/y1/x2/y2（线段）：收到 %r"
+                                      % (item,),
+                                      ['竖线 {"x": 12}，横线 {"y": 50}，'
+                                       '线段 {"x1":0,"y1":0,"x2":1,"y2":2}'])
+                if whole and (item.get("x1") is None or item.get("y1") is None
+                              or item.get("x2") is None or item.get("y2") is None):
+                    raise OriginError("bad_arguments",
+                                      "线段要给齐 x1/y1/x2/y2 且都不能是 null：%r" % (item,))
 
     def run():
         gr = _graph_of(origin(), graph)
@@ -2571,18 +2996,48 @@ def annotate(graph, labels=(), lines=(), layer=0):
             raise OriginError("bad_layer", "图页 %s 没有第 %d 层（共 %d 层）"
                               % (_safe(lambda: gr.name, "?"), layer, _layer_count(gr)),
                               ["先用 origin_inspect 看层数"])
+        xlo, xhi = _safe(lambda: (lay.xlim[0], lay.xlim[1]), (None, None))
+        ylo, yhi = _safe(lambda: (lay.ylim[0], lay.ylim[1]), (None, None))
+
+        def outside(x, y):
+            """Is this point off the axis range (i.e. drawn off the page)?"""
+            if x is not None and xlo is not None and xhi is not None:
+                lo, hi = min(xlo, xhi), max(xlo, xhi)
+                if not (lo <= float(x) <= hi):
+                    return "x"
+            if y is not None and ylo is not None and yhi is not None:
+                lo, hi = min(ylo, yhi), max(ylo, yhi)
+                if not (lo <= float(y) <= hi):
+                    return "y"
+            return ""
+
         done = []
         for item in labels or ():
             text = str(item.get("text", ""))
             x, y = item.get("x"), item.get("y")
+            off = outside(x, y)
             lab = _safe(lambda: lay.add_label(text, x, y))
-            done.append({"kind": "label", "text": text, "at": [x, y], "ok": lab is not None})
+            entry = {"kind": "label", "text": text, "at": [x, y], "ok": lab is not None}
+            if off:
+                # Origin accepts it and draws it off the page: the object exists, the
+                # user sees nothing. Measured 2026-11-27 with x=y=1e6.
+                entry["ok"] = False
+                entry["error"] = "坐标在轴范围（%s..%s, %s..%s）之外，画到页面外看不见" % (
+                    xlo, xhi, ylo, yhi)
+                entry["outside"] = off
+            done.append(entry)
         for item in lines or ():
             coords = _line_coords(lay, item)
+            off = "x" if outside(coords[0], None) else ("y" if outside(None, coords[1]) else "")
             ln = _safe(lambda c=coords: lay.add_line(*c))
-            done.append({"kind": "line", "coords": coords, "ok": ln is not None,
-                         "width": _safe(lambda: ln.width) if ln is not None else None,
-                         "type": _safe(lambda: ln.type) if ln is not None else None})
+            entry = {"kind": "line", "coords": coords, "ok": ln is not None,
+                     "width": _safe(lambda: ln.width) if ln is not None else None,
+                     "type": _safe(lambda: ln.type) if ln is not None else None}
+            if off:
+                entry["ok"] = False
+                entry["error"] = "参考线在轴范围之外，页面外看不见"
+                entry["outside"] = off
+            done.append(entry)
         ok_all = all(d["ok"] for d in done)
         return sanitize({"graph": gr.name, "layer": layer, "items": done,
                          "proof_level": "readback_only" if ok_all else "unverified",
@@ -2704,21 +3159,37 @@ def add_layer(graph, layer_type="right"):
                               ["layer_type 见 originlab.com/doc/X-Function/ref/layadd",
                                "可用名称：%s" % ", ".join(sorted(LAYER_TYPES))])
         made = _safe(lambda: lay.name, "") or ""
+        base = LAYER_NAME_BY_CODE.get(code, "?")
+        # Origin numbers repeats: RightY / RightY1, Inset / Inset1... The old
+        # endswith(base) test therefore rejected every second and later repeat and
+        # downgraded a layer that really was added to "readback_only" (which reads as
+        # "maybe it did not happen"). match a prefix instead, and use the count too.
+        named_ok = bool(made) and re.match(r"^%s\d*$" % re.escape(base), made) is not None
+        grew = after > before
+        proof = "verified" if (named_ok or grew) else "readback_only"
         return sanitize({"graph": _bind("gr", gr, gr.name), "graph_page": gr.name,
                          "layers_before": before, "layers_after": after,
-                         "layer_type": code, "layer_type_name": LAYER_NAME_BY_CODE.get(code, "?"),
+                         "layer_type": code, "layer_type_name": base,
                          "layer_name_from_origin": made,
                          "layer_index": after - 1,
-                         "proof_level": "verified" if made and made.endswith(
-                             LAYER_NAME_BY_CODE.get(code, "?")) else "readback_only",
+                         "layer_counted_from": "page[i] until it stops existing",
+                         "proof_level": proof,
                          "next_actions": ["origin_plot 时给 graph 和 layer=%d 往这层画曲线" % (after - 1)]})
 
     return call(run)
 
 
 def _layer_count(gr):
+    """How many layers the page really has.
+
+    The cap used to be 16, which is not a limit Origin has (measured: 25 layers work
+    fine). Past 16 it simply stopped counting, so `layers_after == layers_before`,
+    `layer_index` stuck at 15 and the returned next_action pointed at a layer that had
+    been added much earlier. 100 is Origin's own ceiling, far above anything a figure
+    needs; the loop still stops at the first index that does not exist.
+    """
     n = 0
-    while n < 16:
+    while n < 100:
         if _safe(lambda i=n: gr[i]) is None:
             break
         n += 1
@@ -2758,11 +3229,19 @@ def view(graph, width=900):
         os.remove(tmp)
         # save_fig rejects a type that disagrees with the extension, and its
         # width only applies when a type is given, so try explicit then fall back.
-        _safe(lambda: page.save_fig(tmp, "png", width=int(width)))
+        why = ""
+        try:
+            page.save_fig(tmp, "png", width=int(width))
+        except Exception as exc:            # noqa: BLE001
+            why = str(exc)[:140]
+            if not os.path.isfile(tmp):
+                try:
+                    page.save_fig(tmp)
+                except Exception as exc2:    # noqa: BLE001
+                    why = why + " / " + str(exc2)[:100]
         if not os.path.isfile(tmp):
-            _safe(lambda: page.save_fig(tmp))
-        if not os.path.isfile(tmp):
-            raise OriginError("preview_failed", "预览图没生成：%s" % tmp,
+            raise OriginError("preview_failed", "预览图没生成：%s%s"
+                              % (tmp, ("（Origin 报错：" + why + "）") if why else ""),
                               ["改用 origin_export 指定 ASCII 路径"])
         info = _verify_file(tmp)
         if not info["ok"]:
@@ -2826,9 +3305,24 @@ def export_all(directory, fmt="png", width=1600):
                 _prepare_write(target)
                 stamp = _stamp(target)
                 t0 = time.time_ns()
-                _safe(lambda p=page, t=target: p.save_fig(t, fmt, width=int(width)))
+                # Do not swallow the exception: `_safe` turned "the export filter
+                # refused" into "Origin said it exported but the file is missing",
+                # which sends the caller to inspect a page that is fine.
+                try:
+                    page.save_fig(target, fmt, width=int(width))
+                except Exception as exc:            # noqa: BLE001
+                    raise OriginError("export_failed",
+                                      "Origin 导出第 %s 页时报错：%s"
+                                      % (name or "?", str(exc)[:140]),
+                                      ["origin_view 看一眼这页是否完好",
+                                       "换一个 fmt 或更小的 width 再试"])
                 if not os.path.isfile(target):
-                    _safe(lambda p=page, t=target: p.save_fig(t))
+                    try:
+                        page.save_fig(target)
+                    except Exception as exc:        # noqa: BLE001
+                        raise OriginError("export_failed",
+                                          "Origin 导出第 %s 页时报错（不带类型）：%s"
+                                          % (name or "?", str(exc)[:140]))
                 written, note = _written_or_mangled(target, since=stamp, not_before=t0)
                 if not written:
                     if os.path.isfile(target) and _stamp(target) == stamp:
@@ -3126,9 +3620,19 @@ def export(graph, path="", fmt="png", width=1600):
         # neither, so `width` never did anything (measured: 400 and 12000 both came
         # back as the page size, 3216 px). Fall back to the plain call if the typed
         # one does not produce a file.
-        _safe(lambda: page.save_fig(target_path, fmt, width=int(width)))
+        # The exception is NOT swallowed: "the filter refused" and "the file is
+        # missing" are different diagnoses, and the old `_safe` collapsed them.
+        try:
+            page.save_fig(target_path, fmt, width=int(width))
+        except Exception as exc:            # noqa: BLE001
+            raise OriginError("export_failed", "Origin 导出时报错：%s" % str(exc)[:140],
+                              ["origin_view 看一眼这页是否完好", "换一个文件名/格式再试"])
         if not os.path.isfile(target_path):
-            _safe(lambda: page.save_fig(target_path))
+            try:
+                page.save_fig(target_path)
+            except Exception as exc:        # noqa: BLE001
+                raise OriginError("export_failed", "Origin 导出时报错（不带类型）：%s"
+                                  % str(exc)[:140])
         written, note = _written_or_mangled(target_path, since=stamp, not_before=t0)
         if not written:
             if os.path.isfile(target_path) and _stamp(target_path) == stamp:
@@ -3301,14 +3805,23 @@ def inspect(graph=""):
                               ["origin_inspect 不带 graph 先看页面清单", "或重新 origin_plot 拿句柄"])
         if page is not None:
             layers = []
+            unset_titles = []
             i = 0
-            while i < 8:
+            while i < 100:
                 lay = _safe(lambda i=i: page[i])
                 if lay is None:
                     break
+                xt = _safe(lambda l=lay: str(l.axis("x").title), "")
+                yt = _safe(lambda l=lay: str(l.axis("y").title), "")
+                # An UNSET axis title reads back as Origin's token ('%(?X)' / '%(?Y)'),
+                # not as "": reporting the token made a graph with real titles look
+                # broken and a graph without titles look like it had one.
+                if _title_token(xt) or _title_token(yt):
+                    unset_titles.append(i)
                 layers.append({"layer": i,
-                               "x_title": _safe(lambda l=lay: l.axis("x").title, ""),
-                               "y_title": _safe(lambda l=lay: l.axis("y").title, ""),
+                               "x_title": "" if _title_token(xt) else xt,
+                               "y_title": "" if _title_token(yt) else yt,
+                               "x_title_raw": xt, "y_title_raw": yt,
                                # GLayer has plot_list(), not plots(): `l.plots()` raised
                                # AttributeError, `_safe` swallowed it into 0, and this
                                # tool therefore reported "0 curves in every layer" for
@@ -3317,10 +3830,22 @@ def inspect(graph=""):
                                # that as "the graph is empty" and redrew.
                                "plots": _safe(lambda l=lay: len(l.plot_list()), 0)})
                 i += 1
-            out.update({"graph": _safe(lambda: page.name, ""), "layers": layers})
+            out.update({"graph": _safe(lambda: page.name, ""), "layers": layers,
+                        "layer_count": len(layers)})
+            if unset_titles:
+                out["axis_titles_unset"] = unset_titles
+                out.setdefault("warnings", []).append(
+                    "第 %s 层的轴标题没有设置（Origin 存的是令牌 %%(?X)/%%(?Y)）："
+                    "要设标题用 origin_style x_title/y_title"
+                    % ", ".join(str(n) for n in unset_titles))
         return sanitize(out)
 
     return call(run, retry_safe=True)
+
+
+def _title_token(text):
+    """True for Origin's unset-title tokens ('%(?X)', '%(?Y)')."""
+    return re.match(r"^%\(\?[A-Za-z]+\)$", str(text or "").strip()) is not None
 
 
 def _attached_pid(rows):
@@ -3523,10 +4048,29 @@ def figure(source="", columns=None, x=1, y=2, plot_type="line", title="",
         proj = project_path or (os.path.join(
             output_dir, "%s_%s.opju" % (p["graph_page"], time.strftime("%H%M%S")))
             if output_dir else "")
+        bound_before = _project_file
         s = save_project(proj)
         deliver["project"] = s["path"]
         steps.append({"step": "save_project", "file": s["path"], "bytes": s["bytes"]})
         out["project"] = s
+        if not project_path:
+            # Measured 2026-11-26: after a figure() with output_dir, the session's
+            # project is BOUND to the delivery file (Origin's `op.save(file)` is
+            # Save-As), so the user's next Ctrl+S in Origin — or the next
+            # origin_save_project() without a path — writes there instead of to their
+            # own project. The original file is not overwritten (that part is fine),
+            # but the session's save target moved without anyone being told.
+            out.setdefault("warnings", []).append(
+                "工程已另存为 %s，并成为当前工程的保存目标（Origin 的 Save-As 语义）："
+                "之后在 Origin 里按 Ctrl+S、或 origin_save_project() 不带 path，都会写到"
+                "这个交付文件；原来的工程文件没有被覆盖。要回到原工程用 origin_open(原路径)。"
+                % s["path"])
+            if bound_before and os.path.normcase(bound_before) != os.path.normcase(s["path"]):
+                out.setdefault("warnings", []).append(
+                    "这次绑定是从 %s 换过去的：交付的 .opju 里包含当前工程的全部页面"
+                    "（不只是这张图）" % bound_before)
+            out.setdefault("next_actions", []).append(
+                "想保留自己的工程，就把这张图单独处理，或者事后 origin_open 回原路径")
     elif not deliver:
         out["note"] = ("没给 output_dir/export_path/project_path，只建了图和曲线、没有落盘文件；"
                        "要交付物请至少给一个 output_dir")
@@ -3556,9 +4100,19 @@ def matrix_plot(rows, template="heat_map", book_name="", graph_name="",
                           ["可用：%s" % ", ".join(sorted(MATRIX_TEMPLATES))])
     if not isinstance(rows, (list, tuple)) or not rows:
         raise OriginError("bad_arguments", "rows 必须是二维数值列表（矩阵网格）")
-    widths = {len(r) for r in rows if isinstance(r, (list, tuple))}
+    # Every row must be a list: the width check below used to skip non-list rows, and
+    # [[1,2],3] then died inside the float() conversion as a TypeError, which the
+    # server maps to "origin_unavailable / the COM channel is damaged" — for a purely
+    # client-side mistake.
+    stray = [(i + 1, r) for i, r in enumerate(rows) if not isinstance(r, (list, tuple))]
+    if stray:
+        line, value = stray[0]
+        raise OriginError("bad_arguments",
+                          "rows 的第 %d 行不是列表：%r（每行都要是数字列表）" % (line, value))
+    widths = {len(r) for r in rows}
     if len(widths) != 1 or not widths.pop():
-        raise OriginError("bad_arguments", "矩阵每行宽度必须一致且非空")
+        raise OriginError("bad_arguments", "矩阵每行宽度必须一致且非空",
+                          ["现在是 %s 列的行宽：%s" % (len(widths), sorted(widths))])
     for r in rows:
         for v in r:
             # A text cell used to die as float('x') inside run() and surface as
@@ -3566,12 +4120,30 @@ def matrix_plot(rows, template="heat_map", book_name="", graph_name="",
             if v is not None and not isinstance(v, (int, float)):
                 raise OriginError("bad_arguments",
                                   "rows 里有不是数字的格子：%r（缺值请写 null）" % (v,))
+            if isinstance(v, float) and v != v:
+                raise OriginError("bad_arguments",
+                                  "rows 里有 NaN：请写 null（NaN 不是合法 JSON，且会画成空洞）")
     if xy_range is not None:
-        ok_xy = isinstance(xy_range, (list, tuple)) and len(xy_range) == 4 and all(
-            v is None or isinstance(v, (int, float)) for v in xy_range)
-        if not ok_xy:
+        # null used to be allowed here and then blew up in float(None) inside run().
+        if not isinstance(xy_range, (list, tuple)) or len(xy_range) != 4 or not all(
+                isinstance(v, (int, float)) for v in xy_range):
             raise OriginError("bad_arguments",
-                              "xy_range 要 4 个数：[x1,x2,y1,y2]，收到 %r" % (xy_range,))
+                              "xy_range 要 4 个数字：[x1,x2,y1,y2]（缺值不能写 null），收到 %r"
+                              % (xy_range,))
+        if _close(xy_range[0], xy_range[1]) or _close(xy_range[2], xy_range[3]):
+            raise OriginError("bad_arguments",
+                              "xy_range 的起止不能相等：%r" % (xy_range,),
+                              ["例如 [0, 10, 0, 10]"])
+    try:
+        import numpy as _np
+        finite = any(v is not None and float(v) == float(v) for r in rows for v in r)
+    except Exception:
+        finite = True
+    if not finite:
+        # A matrix with no finite value cannot draw anything, yet the old code
+        # answered proof_level "verified" with z_min/z_max null.
+        raise OriginError("matrix_empty", "rows 里一个有效数值都没有（全是 null）：图会是空的",
+                          ["至少给一个数值格子", "缺值用 null 只用于边缘"])
 
     def run():
         import numpy as np
@@ -3602,15 +4174,40 @@ def matrix_plot(rows, template="heat_map", book_name="", graph_name="",
                "graph": _bind("gr", gr, gr.name), "graph_page": gr.name,
                "plots_in_layer": drawn,
                "xlim": _safe(lambda: list(lay.xlim)), "ylim": _safe(lambda: list(lay.ylim)),
-               "zlim": _safe(lambda: list(lay.zlim)),
-               "proof_level": "verified"}
+               "zlim": _safe(lambda: list(lay.zlim))}
+        # "verified" has to be earned: the old code wrote it as a literal, so an
+        # all-NaN grid and a reversed xy_range that Origin silently turned back
+        # around both came back as verified.
+        problems = []
+        if xy_range:
+            want = [float(v) for v in xy_range]
+            if not _close_seq(mapped, want, 1e-9):
+                problems.append("xy_range 没有兑现：要 %r，得到 %r（Origin 的 rescale 可能把方向拉回去了）"
+                                % (want, mapped))
+            if not (_close(lay.xlim[0], want[0]) and _close(lay.xlim[1], want[1])):
+                problems.append("X 轴读回 %r 与 xy_range 的 x 部分 %r 不符"
+                                % (list(_safe(lambda: lay.xlim, [])), want[:2]))
+        if not np.isfinite(arr).any():
+            problems.append("矩阵里没有有限值")
+        out["proof_level"] = "verified" if drawn >= 1 and not problems else (
+            "readback_only" if drawn >= 1 else "unverified")
+        if problems:
+            out.setdefault("warnings", []).extend(problems)
+            out["next_actions"] = ["origin_view 目视确认矩阵方向与色标",
+                                   "xy_range 反不过来就事后 origin_style(xlim=[高,低])"]
         grown = _growth_warning()
         if grown:
             out.setdefault("warnings", []).append(grown)
         if export_path:
             out["export"] = _export_on_com_thread(gr, export_path)
         if project_path:
+            bound_before = _project_file
             out["project"] = _save_project(project_path)
+            if os.path.normcase(bound_before or "") != os.path.normcase(project_path):
+                # Same Save-As semantics as figure(): the session's save target moved.
+                out.setdefault("warnings", []).append(
+                    "工程已另存为 %s 并成为当前工程的保存目标：之后 Ctrl+S 或"
+                    " origin_save_project() 不带 path 都会写到这里" % project_path)
         return sanitize(_lift_warnings(out))
 
     return call(run)
@@ -3625,7 +4222,11 @@ def _export_on_com_thread(page, path):
     _prepare_write(target)
     stamp = _stamp(target)
     t0 = time.time_ns()
-    _safe(lambda: page.save_fig(target))
+    try:
+        page.save_fig(target)
+    except Exception as exc:            # noqa: BLE001
+        raise OriginError("export_failed", "Origin 导出时报错：%s" % str(exc)[:140],
+                          ["origin_view 看一眼这页是否完好", "换一个文件名/格式再试"])
     written, note = _written_or_mangled(target, since=stamp, not_before=t0)
     if not written:
         if os.path.isfile(target) and _stamp(target) == stamp:
@@ -3680,15 +4281,26 @@ def close_pages(kind="graph", names=None, dry_run=False):
         # the second time, which is how this first reported "no matching pages".
         pages_now = list(_safe(lambda: op.pages(want_letter), []) or [])
         counts = Counter(_safe(lambda p=p: p.name, "?") for p in pages_now)
-        targets = []
+        targets, matched_by = [], {}
         for p in pages_now:
             if want_cls and type(p).__name__ != want_cls:
                 continue
-            if keep and _safe(lambda p=p: p.name, "") not in keep and \
-                    _safe(lambda p=p: p.lname, "") not in keep:
-                continue
+            if keep:
+                # `names` has to match what the OTHER tools hand out. A worksheet
+                # handle reports ws.name ("Sheet1") while a page reports its BOOK name
+                # ("Book14"), so close_pages(names=["Sheet1"]) answered "no matching
+                # pages" and closed nothing. Match book name, long name AND every
+                # sheet name inside the book, and remember which one matched.
+                cands = [_safe(lambda p=p: p.name, ""), _safe(lambda p=p: p.lname, "")]
+                if want_cls in ("WBook",):
+                    cands += [_safe(lambda s=s: s.name, "")
+                              for s in list(_safe(lambda p=p: list(p), []) or [])]
+                hit = next((n for n in cands if n and n in keep), None)
+                if hit is None:
+                    continue
+                matched_by[_safe(lambda p=p: p.name, "?")] = hit
             targets.append(p)
-        return targets, counts
+        return targets, counts, matched_by
 
     def destroy(targets):
         errors = {}
@@ -3704,14 +4316,15 @@ def close_pages(kind="graph", names=None, dry_run=False):
         return [_safe(lambda p=p: p.name, "?")
                 for p in list(_safe(lambda: op.pages(), []) or [])]
 
-    targets, had = call(collect)
+    targets, had, matched_by = call(collect)
     wanted = [_safe(lambda p=p: p.name, "?") for p in targets]
     if not targets:
         # Stable shape: a dry run always answers with would_close, empty or not.
         return sanitize({"closed": [], "asked": [], "would_close": [],
                          "note": "没有匹配的页面"})
     if dry_run:
-        return sanitize({"would_close": wanted, "dry_run": True})
+        return sanitize({"would_close": wanted, "dry_run": True,
+                         **({"matched_by": matched_by} if matched_by else {})})
     errors = call(destroy, targets)
     alive = call(enumerate_pages)
     for _ in range(10):
@@ -3733,6 +4346,9 @@ def close_pages(kind="graph", names=None, dry_run=False):
         _reset_growth()
     return sanitize({"asked": wanted, "closed": closed,
                      "refused": [n for n in wanted if n not in closed],
+                     **({"closed_matched_by": {n: matched_by[n] for n in closed
+                                               if n in matched_by}}
+                        if matched_by else {}),
                      "errors": errors,
                      "remaining_pages": alive,
                      "proof_level": "verified" if len(closed) == len(wanted) else

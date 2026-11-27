@@ -313,7 +313,70 @@ def main():
             except Exception:
                 pass
 
-    # 10) the node launcher shipped in bin/ must actually start the server
+    # 10) 0.4.23: the read-back layer, the handle lifecycle and the named refusals.
+    #     Each of these was a measured "answered ok while doing something else"
+    #     (or "refused something legitimate") on the 0.4.22 tree.
+    #     The harness above was closed by the COM-release probe, so this block starts
+    #     its own server (same shape: a real stdio MCP client).
+    rpc = S.Rpc(S.PY, S.SERVER)
+    peek = rpc.tool("origin_write", {"columns": {"x": [1.0, 2.0, 3.0],
+                                                 "y": [3.0, 4.0, 5.0]}})
+    pws = peek.get("worksheet")
+    popt = rpc.tool("origin_plot", {"worksheet": pws, "x": 1, "y": 2, "plot_type": "line"})
+    pgr = popt.get("graph")
+    badcolor = rpc.tool("origin_style", {"graph": pgr, "color": "notacolor"})
+    check("style refuses a colour name Origin would paint black",
+          badcolor.get("code") == "bad_arguments", (badcolor.get("code"),
+                                                    str(badcolor.get("message"))[:70]))
+    rng = rpc.tool("origin_style", {"graph": pgr, "transparency": 101})
+    check("style refuses an out-of-range transparency",
+          rng.get("code") == "bad_arguments", rng.get("code"))
+    good = rpc.tool("origin_style", {"graph": pgr, "color": "lightblue",
+                                     "transparency": 0, "symbol_interior": 0})
+    check("style verifies lightblue (Origin's own setter made it black)",
+          good.get("ok") is True and bool((good.get("applied") or [])), good.get("applied"))
+    check("style reports failed rather than applied when the readback differs",
+          all("wanted" in f for f in (good.get("failed") or [])), good.get("failed"))
+
+    # _layer_count used to stop at 16 and inspect at 8; both are wrong answers to
+    # "how many layers is this figure".
+    grows = [rpc.tool("origin_layer", {"graph": pgr, "layer_type": 6}) for _ in range(10)]
+    last = grows[-1]
+    check("10 inset layers all report growth", (last.get("layers_after") or 0) > 8,
+          (grows[0].get("layers_before"), last.get("layers_after")))
+    check("a repeated layer type still counts as verified (RightY1/Inset1)",
+          all(g.get("proof_level") == "verified" for g in grows),
+          [g.get("proof_level") for g in grows])
+    deep = rpc.tool("origin_inspect", {"graph": pgr})
+    check("inspect lists every layer it counts",
+          deep.get("layer_count") == len(deep.get("layers") or [])
+          and deep.get("layer_count") == last.get("layers_after"),
+          (deep.get("layer_count"), len(deep.get("layers") or []), last.get("layers_after")))
+    check("inspect does not report Origin's unset-title token as a title",
+          deep.get("axis_titles_unset") is not None
+          or all("%(?" not in str(l.get("x_title")) for l in (deep.get("layers") or [])),
+          deep.get("axis_titles_unset"))
+
+    # read_sheet by NAME: after origin_open the handle table is (correctly) empty, and
+    # there was no way at all to reach the sheets that came with the project.
+    sheet_name = peek.get("name") or "Sheet1"
+    by_name = rpc.tool("origin_read_sheet", {"worksheet": sheet_name, "rows": 3})
+    check("read_sheet resolves a sheet by name", by_name.get("ok") is True
+          and by_name.get("rows") == 3, (by_name.get("code"), by_name.get("message")))
+    by_handle = rpc.tool("origin_read_sheet", {"worksheet": "ws-999"})
+    check("a stale handle is refused by name, not by COM",
+          by_handle.get("code") == "worksheet_not_found", by_handle.get("code"))
+
+    closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
+    check("close_pages accepts the sheet name the other tools hand out",
+          sheet_name in (closed_sheet.get("closed_matched_by") or {}).values(),
+          (closed_sheet.get("closed"), closed_sheet.get("closed_matched_by")))
+    no_handle = rpc.tool("origin_read_sheet", {"worksheet": pws})
+    check("a closed worksheet's handle is dropped from the table",
+          no_handle.get("code") == "worksheet_not_found", no_handle.get("code"))
+    rpc.close()
+
+    # 11) the node launcher shipped in bin/ must actually start the server
     node = shutil.which("node")
     if node:
         mjs = os.path.join(HERE, "bin", "origin-bridge.mjs")

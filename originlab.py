@@ -4351,13 +4351,19 @@ def exit_origin(save_to="", force=False):
         # was still there; the previous release simply reported failure. origin_exit
         # promises to close what it owns, so escalate the way origin_reclaim does
         # (polite taskkill, then forced) and say which pids that took.
+        # Escalate ONLY when the polite request did not already work. Measured 2026-12-02:
+# `state` was already "gone", the loop still ran `_close_pid` on a dead pid, that
+# answered "closed", and the result claimed `forced: true` with a warning saying
+# "op.exit() did not make Origin exit (gone)" — a self-contradicting record of a
+# forced kill that never happened. It also made every normal exit look suspicious.
         targets = []
-        if pid is not None and (owned or force):
-            targets = [pid]
-        elif pid is None and force:
-            # Ambiguous (several instances are ours) and the caller forced it: close
-            # every instance this session started, not just one.
-            targets = sorted(_started_pids)
+        if state != "gone":
+            if pid is not None and (owned or force):
+                targets = [pid]
+            elif pid is None and force:
+                # Ambiguous (several instances are ours) and the caller forced it: close
+                # every instance this session started, not just one.
+                targets = sorted(_started_pids)
         for target in targets:
             verdict = _close_pid(target, next((r.get("started", "") for r in (before or [])
                                               if r.get("pid") == target), ""))

@@ -629,6 +629,16 @@ def _exit_case(wait_state, boom, label, expect_ok, expect_code=None):
             if boom:
                 check(label + "：保留退出报错作为 warning",
                       "boom" in (got.get("warning") or ""), got)
+            if wait_state == "gone":
+                # Measured 2026-12-02: a normal exit reported forced:true with a warning
+                # that read "op.exit() did not make Origin exit (gone)" — a forced kill
+                # that never happened, recorded as fact.
+                check(label + "：进程本来就退干净了就不许报 forced",
+                      not got.get("forced") and not got.get("forced_pids"),
+                      (got.get("forced"), got.get("forced_pids")))
+                check(label + "：也不许出现「强制结束」的警告",
+                      not any("强制结束" in w for w in (got.get("warnings") or [])),
+                      got.get("warnings"))
         else:
             check(label + "：报 %s" % expect_code,
                   (not ok) and got.code == expect_code, got)

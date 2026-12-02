@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <sub>28 tools · <b>891/891 shipped checks passing</b> · data never leaves the machine · workstation <code>.txt</code> / <code>.bin</code> supported</sub>
+  <sub>28 tools · <b>920/920 shipped checks passing</b> · data never leaves the machine · workstation <code>.txt</code> / <code>.bin</code> supported</sub>
 </p>
 
 <p align="center">
   <a href="#requirements"><img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20Origin%202021%2B-blue"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-891%2F891%20passing-brightgreen">
+  <img alt="tests" src="https://img.shields.io/badge/tests-920%2F920%20passing-brightgreen">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-lightgrey">
   <a href="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml"><img alt="offline checks" src="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml/badge.svg"></a>
 </p>
@@ -33,7 +33,7 @@ Not "the Origin MCP with the most tools" — the one you can trust on real lab d
 2. **Never report success it cannot prove.** A write either reads evidence back or fails/degrades honestly; `unknown` stays `unknown`. "The request was sent" is never treated as "the thing was done".
 3. **Fail closed on lifecycle.** Session lock, instance ownership, exit, timeouts: when in doubt, refuse or report — never guess, never silently replay a write, never kill an instance whose ownership is unproven.
 4. **Never touch what is the user's.** A windowed Origin is never killed; read-only files are never overwritten; test data and prompts are never uploaded or shipped.
-5. **Numbers must be reproducible.** Every coverage number in this README is checked by `check_claims.py`, and **891** offline/edge checks ship inside the package for anyone to re-run.
+5. **Numbers must be reproducible.** Every coverage number in this README is checked by `check_claims.py`, and **920** offline/edge checks ship inside the package for anyone to re-run.
 
 **Explicit non-goals:** a tool-count race, cloud rendering, rewriting Origin itself. A single COM worker is a deliberate choice — no multi-worker complexity unless measurement proves COM cannot be isolated.
 
@@ -50,7 +50,7 @@ Existing attempts at wiring Origin into chat either upload your data to a cloud 
 - **Data never leaves the machine.** No API keys, no cloud component. dsh starts a local Python process that drives the Origin on your machine through OriginLab's official [`originpro`](https://pypi.org/project/originpro/) package.
 - **Every step carries evidence.** Origin's X-Functions routinely "succeed" without doing anything. Here, plotting reads the axis range back and compares it against the data span; exporting verifies existence, size and the file-header magic; styling is read back item by item — anything that cannot be read back lands in a `failed` list instead of pretending to succeed.
 - **28 tools, not 74.** Each one has a measured use, and each description states its measured limits, so the model does not step into traps.
-- **891 shipped checks, not a claim.** Nine Origin-free suites (asciiio 150, binio 26, lifecycle 142, paths 62, json 63, readfile 12, labtalk 33, evidence 82, sheet 75) plus three real-Origin suites (smoke 133, edge 53, fidelity 60) **ship inside the package and you can re-run every one of them**; `check_claims.py` re-measures them and holds every number in this README to the measurement. The numbers here all come from actual runs: 645 offline checks on an interpreter **without Origin**, smoke and edge on a real OriginPro 2024 + originpro 1.1.15 (**133/133, 53/53, 60/60** — and the edge case "the shipped launcher can start the server" was RED on the 0.4.19 tree). A **1139-case full-chain bank** also exists as a development-side asset (`cases/` + `run_cases.py`, prompts and synthetic data, not distributed); it was last fully green in the 0.4.19 round and has not been re-run since because it lives outside this repository — every regression added here landed in the shipped suites above instead. originpro's dozen-plus documented traps are all recorded and worked around.
+- **920 shipped checks, not a claim.** Nine Origin-free suites (asciiio 150, binio 26, lifecycle 142, paths 62, json 63, readfile 12, labtalk 33, evidence 100, sheet 75) plus three real-Origin suites (smoke 133, edge 64, fidelity 60) **ship inside the package and you can re-run every one of them**; `check_claims.py` re-measures them and holds every number in this README to the measurement. The numbers here all come from actual runs: 663 offline checks on an interpreter **without Origin**, smoke and edge on a real OriginPro 2024 + originpro 1.1.15 (**133/133, 64/64, 60/60** — and the edge case "the shipped launcher can start the server" was RED on the 0.4.19 tree). A **1139-case full-chain bank** also exists as a development-side asset (`cases/` + `run_cases.py`, prompts and synthetic data, not distributed); it was last fully green in the 0.4.19 round and has not been re-run since because it lives outside this repository — every regression added here landed in the shipped suites above instead. originpro's dozen-plus documented traps are all recorded and worked around.
 
 ## What it can do
 
@@ -138,12 +138,12 @@ The Origin-free suites run anywhere; `smoke_test.py` and `edge_checks.py` drive 
 
 ```powershell
 .\.venv\Scripts\python.exe smoke_test.py              # 133 checks, needs Origin
-.\.venv\Scripts\python.exe edge_checks.py             # 53 checks, needs Origin
+.\.venv\Scripts\python.exe edge_checks.py             # 64 checks, needs Origin
 .\.venv\Scripts\python.exe fidelity_check.py           # 60 checks, needs Origin: does a value survive file -> sheet -> CSV
 .\.venv\Scripts\python.exe test_asciiio.py            # 150 checks, Origin-free
 .\.venv\Scripts\python.exe test_binio.py              # 26 checks, Origin-free; cross-checks point-for-point against a vendor .txt when one exists
 .\.venv\Scripts\python.exe test_lifecycle.py          # 142 checks, Origin-free
-.\.venv\Scripts\python.exe test_evidence.py           # 82 checks, Origin-free: a stale file is not evidence, freshness of the '#'-renamed candidate, empty names on close_pages, no ownership claimed when the probe failed
+.\.venv\Scripts\python.exe test_evidence.py           # 100 checks, Origin-free: a stale file is not evidence, freshness of the '#'-renamed candidate, empty names on close_pages, no ownership claimed when the probe failed
 .\.venv\Scripts\python.exe test_paths.py              # 62 checks, Origin-free
 .\.venv\Scripts\python.exe test_json_safety.py        # 63 checks, Origin-free
 .\.venv\Scripts\python.exe test_readfile.py           # 12 checks, Origin-free
@@ -163,17 +163,17 @@ For dsh registration from a source checkout, run `install_dsh.ps1` (backs up you
 |---|---|
 | `origin_status` | Connection check, Origin version, open pages. **Call this first** |
 | `origin_read_file` | Parse a file without touching Origin: encoding, delimiter, header rows, per-column long name/units/valid rows, a 3-value `sample` per column; refuses `.xls/.xlsx/.wks`; `.bin` gets the technique/points/method/axis-source route |
-| `origin_import` | Import `.dat/.csv/.txt/.tsv/.xls/.xlsx/.wks` and workstation `.bin`; returns a `ws-N` handle and the column list |
+| `origin_import` | Import `.dat/.csv/.txt/.tsv/.xls/.xlsx/.wks` and workstation `.bin`; returns a `ws-N` handle and the column list. Multi-sheet Excel: pick one with `sheet="name"` (Origin's `sel=` takes the NAME; a numeric index imports 0 rows, and a wrong name is `sheet_not_found` listing the real sheets). Zero-padded code columns come in as text so `007` stays `007` |
 | `origin_read_sheet` | **The reverse of import**: read the data back out of a worksheet — long names/units/display formats/column kinds (numeric, text, mixed, empty)/filled rows, plus the first `rows` values (1–200, missing as null); give `path` to write the whole sheet as csv/tsv/txt and have it **read back and checked** (header, row count, every row's width, sampled cells), with byte count and sha256 |
 | `origin_write` | Build a sheet from inline data: `columns={name:[values…]}` or `headers`+`rows` |
-| `origin_formula` | Set a column formula (Fx); returns computed rows and first/last values |
+| `origin_formula` | Set a column formula (Fx) and recalculate once before reading back (`recalculated`), with `previous_formula`. Measured limit: Origin does NOT recalculate a formula column after a source cell changes externally — trigger it yourself with `origin_labtalk("run -p au;")` |
 | `origin_plot` | Single or **multiple** curves; `template` uses Origin's own graph templates; `graph`+`layer` plots into a named layer |
 | `origin_layer` | Add a layer (right Y, stacked panels); returns the name Origin gave it as proof |
-| `origin_legend` | Legend from column long names or verbatim entries; 13 positions; text/visibility/coordinates read back |
+| `origin_legend` | Legend from column long names or verbatim entries; 13 positions; text/visibility/coordinates read back. The auto-generated path is judged by "one row per plot", not by "the command did not complain" |
 | `origin_style` | Axis titles, **log axes**, ranges and steps, per-curve color/width/symbol/size/fill/transparency — **each item read back** |
 | `origin_annotate` | Text labels and reference lines in data coordinates |
 | `origin_matrix` | Grid data → matrix → **heatmap / contour / 3D colored surface** |
-| `origin_fit` | `linear`; presets `gauss/lorentz/voigt/expdec1/expdec2/sine/power/logistic/boltzmann/doseresp/cubic`; or `nlfitsing`+`func` |
+| `origin_fit` | `linear`; presets `gauss/lorentz/voigt/expdec1/expdec2/sine/power/logistic/boltzmann/doseresp/cubic`; or `nlfitsing`+`func`. `fixed/starts/bounds` are each read back and verified (uniform `constraints`: `{param, action, ok, readback, why}`); a fit that did not converge (`fitstatus<0`, or iterations hitting the cap) reports `converged:false` with warnings instead of counting as success; `make_report` really creates the report pages and returns `report_pages`; nonlinear results carry parameter errors and derived values |
 | `origin_chart_presets` | 40 scientific chart presets (XPS/XRD/UV-Vis/fluorescence/CV/Arrhenius…) |
 | `origin_chart_preset` | One preset's full contract: required columns, default titles, suggested fit |
 | `origin_chart_check` | Dry-run a preset's column expectations against your data, no Origin involved |

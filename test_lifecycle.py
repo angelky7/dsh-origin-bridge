@@ -1106,8 +1106,16 @@ if os.name == "nt":
               bool(found) and "另一个程序控制" in found[0]["body"], found)
         check("不误报无对话框进程", originlab._busy_dialogs(box.pid + 999999) == [])
         dismissed = originlab._dismiss_busy_dialogs(box.pid)
-        _time.sleep(0.6)
-        check("点掉后枚举不到", originlab._busy_dialogs(box.pid) == [], dismissed)
+        # A fixed sleep made this flaky (measured 2026-12-02: one run in five still saw
+        # the dialog 0.6 s after the click). Wait for the window to disappear, up to 6 s.
+        gone_at = None
+        for _ in range(24):
+            if originlab._busy_dialogs(box.pid) == []:
+                gone_at = _time.time()
+                break
+            _time.sleep(0.25)
+        check("点掉后枚举不到", gone_at is not None,
+              originlab._busy_dialogs(box.pid))
         check("点掉返回了正文", bool(dismissed) and "另一个程序控制" in dismissed[0], dismissed)
     finally:
         box.terminate()

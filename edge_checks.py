@@ -511,6 +511,20 @@ def main():
           rpc.tool("origin_read_sheet", {"worksheet": dstamp.get("worksheet"),
                                          "dates": "excel"}).get("code") == "bad_arguments")
 
+    # 0.4.26: inspect answers "which book has my numbers" without a second round trip.
+    ins = rpc.tool("origin_inspect", {})
+    books = ins.get("books") or []
+    check("inspect lists every worksheet with its columns",
+          bool(books) and all(s.get("columns") is not None
+                              for b in books for s in b.get("sheets") or []),
+          [b.get("book") for b in books])
+    flat = [(b.get("book"), s.get("name"), c.get("name"), c.get("kind"))
+            for b in books for s in b.get("sheets") or [] for c in s.get("columns") or []]
+    check("and the kinds are real ones", all(k in ("numeric", "text", "mixed", "empty", "code")
+                                             for _b, _s, _n, k in flat), flat[:6])
+    check("a text column is not called numeric",
+          any(k == "text" for _b, _s, _n, k in flat), flat[:8])
+
     closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
     check("close_pages accepts the sheet name the other tools hand out",
           sheet_name in (closed_sheet.get("closed_matched_by") or {}).values(),

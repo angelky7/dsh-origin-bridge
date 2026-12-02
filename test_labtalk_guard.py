@@ -55,6 +55,17 @@ BLOCKED = [
     ("system dir", "系统命令"),
     ("shell dir", "系统命令"),
     ("close", "裸 close 以前漏过"),
+    # Flush-written option letters: measured 2026-12-02, `win-c Graph1` really destroyed
+    # the page while `win -c` was refused, because every rule required whitespace.
+    ("win-c Graph1", "无空格 -c"),
+    ("win-cdGraph1", "无空格 -cd"),
+    ("WIN-C G1", "大写无空格"),
+    ("page-d", "无空格删页"),
+    ("page-d1", "无空格删页带参数"),
+    ("layer-d1", "无空格删层"),
+    ("doc-s", "无空格存盘"),
+    ("del-all", "无空格删全部"),
+    ("new-book", "无空格新建"),
     ("DOC  -N", "大小写与多空格"),
     ("win\t-cd", "制表符"),
     ("xx = 1; win -cd Graph1;", "分号后的危险命令"),
@@ -71,7 +82,17 @@ ALLOWED = [
     "layer.x.label$ = \"delivery time\";",
     "label$ = \"exit\";",
     "legend -r;",
+    # Assignments and activation stay allowed — the guard must not become "nothing runs".
+    "wks.col1[1]=99",
+    "col(1)=2",
+    "doc-a",
+    "x=1;",
+    "layer.x.from=0",
 ]
+
+
+# LabTalk option letters are written flush against the command word at least as often
+# as with a space (see the DENIED table above).
 
 
 def main():

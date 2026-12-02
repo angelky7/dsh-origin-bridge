@@ -2799,7 +2799,13 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
             span.setdefault("warnings", []).append(grown)
         return sanitize({"graph": _bind("gr", gr, gr.name), "plot_type": plot_type,
                          "channel": channel, "template": tpl,
-                         "source_sheet": _safe(lambda: ws.name, ""),
+                         # A bare sheet name is not a handle: origin_fit(worksheet=…)
+                         # rejected it with worksheet_not_found, so following this
+                         # tool's own "next step" hint failed (measured 2026-12-02).
+                         # Both are returned, and the handle is what the hint uses.
+                         "source_sheet": _bind("ws", ws, _safe(lambda: ws.get_book().name, "")
+                                               or _safe(lambda: ws.name, "")),
+                         "source_sheet_name": _safe(lambda: ws.name, ""),
                          "x_column": xi + 1, "y_columns": [c + 1 for c in yis],
                          "proof_level": "verified" if xvals else "readback_only", **span})
 
@@ -3320,9 +3326,20 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
             ran = _safe(lambda: op.lt_exec("legend -r;"))
             after_text = str(_safe(lambda: lab.text, ""))
             rows = len([ln for ln in after_text.splitlines() if ln.strip()])
+            # `legend -r` fills the text with UNEXPANDED tokens like "\l(1) %(1)";
+            # Origin expands them when it draws. Counting rows therefore proves the
+            # row count and nothing about the visible names (measured 2026-12-02), so
+            # the raw text is reported and the row-count match is only readback_only.
+            has_token = "%(" in after_text or "\\l(" in after_text
             if plots and rows == plots:
-                applied.append({"op": "auto_from_columns", "readback": rows,
-                                "wanted": plots})
+                entry = {"op": "auto_from_columns", "readback": rows, "wanted": plots,
+                         "text_raw": after_text[:200]}
+                if has_token:
+                    entry["note"] = "文字里是未展开的 token（%s），显示名由 Origin 渲染，读回证明不了" \
+                                    % after_text.strip().splitlines()[0][:40]
+                    unverified.append(entry)
+                else:
+                    applied.append(entry)
             else:
                 failed.append({"op": "auto_from_columns", "readback": rows,
                                "wanted": plots,
@@ -3611,20 +3628,25 @@ def export_all(directory, fmt="png", width=1600):
 # These are anchored per statement (split on ';', newline and '{') with word
 # boundaries, so option spelling and whitespace no longer decide the outcome.
 LABTALK_DENY = ("saveas", "openb", "fopen", "exitloop")
+# LabTalk option letters are written flush against the command word at least as often
+# as with a space: measured 2026-12-02, `win-c Graph1` and `win-cdGraph1` destroyed the
+# graph page while `win -c` was refused — the rule demanded whitespace, so the whole
+# class slipped through. Every rule below therefore allows zero-or-more whitespace.
 LABTALK_DENY_STATEMENTS = (
     # Only `doc -a` (activate) is harmless; every other switch can save, replace,
     # open or close the project. Inverting the match keeps unknown switches blocked.
-    (r"doc\s+-(?![aA](?:\s|;|$))", "doc 开关（-s 存、-n 新建、-o 打开都会丢当前工程；只放 -a）"),
-    (r"win\s+-c", "关闭/销毁页面（-c、-cd）"),
-    (r"(?:del|delete)(?:\s|$)", "删除数据集"),
-    (r"layer\s+-d", "删除图层"),
-    (r"page\s+-d", "删除页面"),
-    (r"(?:quit|exit)(?:\s|$)", "退出 Origin"),
-    (r"run(?:\.|\s+-)", "执行外部脚本或程序"),
-    (r"(?:system|shell)(?:\s|$)", "调用系统命令"),
-    (r"(?:rmdir|mkdir)(?:\s|$)", "创建/删除目录"),
-    (r"type\s+-", "type 开关（-a 会用外部程序打开文件）"),
-    (r"close(?:\s|$)", "关闭窗口"),
+    (r"doc\s*-(?![aA](?:\s|;|$))", "doc 开关（-s 存、-n 新建、-o 打开都会丢当前工程；只放 -a）"),
+    (r"win\s*-c", "关闭/销毁页面（-c、-cd）"),
+    (r"(?:del|delete)(?:\s|;|$|-)", "删除数据集"),
+    (r"layer\s*-d", "删除图层"),
+    (r"page\s*-d", "删除页面"),
+    (r"(?:quit|exit)(?:\s|;|$|\()", "退出 Origin"),
+    (r"run(?:\.|\s*-)", "执行外部脚本或程序"),
+    (r"(?:system|shell)(?:\s|;|$|\()", "调用系统命令"),
+    (r"(?:rmdir|mkdir)(?:\s|;|$)", "创建/删除目录"),
+    (r"type\s*-", "type 开关（-a 会用外部程序打开文件）"),
+    (r"close(?:\s|;|$|\()", "关闭窗口"),
+    (r"new\s*-(?:book|sheet|graph|layout|matrix|notes)\b", "新建页面（会替换当前工程内容）"),
 )
 
 
@@ -3663,6 +3685,7 @@ def labtalk(script, readback=(), numeric=()):
 
     def run():
         op = origin()
+        pages_before = len(list(_safe(lambda: op.pages(), []) or []))
         ret = op.lt_exec(str(script))
         strs = {}
         for name in readback or ():
@@ -3678,13 +3701,36 @@ def labtalk(script, readback=(), numeric=()):
                     return op.lt_int(n)
                 return value
             nums[str(name)] = _safe(read, None)
-        return sanitize({"script": str(script), "returned": bool(ret),
-                         "readback": strs, "numeric": nums,
-                         "proof_level": "verified" if (ret and (strs or nums)) else
-                                        ("readback_only" if ret else "unverified"),
-                         **({} if ret else {"next_actions": [
-                             "LabTalk 返回 False：多半是命令本身报错或作用在不活动的窗口",
-                             "先 win -a <页面短名>; 激活目标页再执行"]})})
+        pages_after = len(list(_safe(lambda: op.pages(), []) or []))
+        warns = []
+        # A readback of 0/"" is what LabTalk answers for a name that does not exist,
+        # and the old code called that "verified" (measured 2026-12-02: numeric=["no_
+        # such_variable"] answered {name: 0}, proof_level verified). A proof that could
+        # be a constant is not a proof.
+        empty_reads = [n for n, v in list(nums.items()) + list(strs.items())
+                       if v in (0, 0.0, "", None, False)]
+        if empty_reads and (nums or strs):
+            warns.append("这些读回值是空的/0，LabTalk 对不存在的变量也返回 0，"
+                         "所以不能当作证据：%s" % ", ".join(empty_reads))
+        if pages_after < pages_before:
+            # The guard is a denylist, so a command it does not know can still destroy
+            # a page. Saying nothing turned that into a silent loss.
+            warns.append("页面数从 %d 变成 %d：这条脚本删掉了页面"
+                         % (pages_before, pages_after))
+        proof = "unverified"
+        if ret:
+            proof = "verified" if ((strs or nums) and not empty_reads) else "readback_only"
+        out = {"script": str(script), "returned": bool(ret),
+               "readback": strs, "numeric": nums,
+               "pages_before": pages_before, "pages_after": pages_after,
+               "proof_level": proof}
+        if warns:
+            out["warnings"] = warns
+        if not ret:
+            out["next_actions"] = [
+                "LabTalk 返回 False：多半是命令本身报错或作用在不活动的窗口",
+                "先 win -a <页面短名>; 激活目标页再执行"]
+        return sanitize(out)
 
     return call(run)
 
@@ -4209,12 +4255,49 @@ def open_project(path):
     return call(run)
 
 
+def _book_summary(book):
+    """One line per worksheet inside a book: what a caller needs before using it.
+
+    `origin_inspect` used to answer only page names, so deciding whether a book was
+    worth plotting meant a second round trip per sheet (`origin_read_sheet`). Reading a
+    few values per column here is cheap (measured: 106 ms for 65 handles) and it answers
+    the question the model actually has — "is this column numbers or text, and is it
+    filled?".
+    """
+    sheets = []
+    for sheet in list(_safe(lambda: list(book), []) or [])[:20]:
+        ncol = int(_safe(lambda s=sheet: s.cols, 0) or 0)
+        cols = []
+        for i in range(min(ncol, 40)):
+            vals = _safe(lambda i=i, s=sheet: list(s.to_list(i)), []) or []
+            filled = sum(1 for v in vals if v is not None and v == v and v != "")
+            cols.append({"index": i + 1,
+                         "name": _safe(lambda i=i, s=sheet: s.get_label(i, "L"), ""),
+                         "units": _safe(lambda i=i, s=sheet: s.get_label(i, "U"), ""),
+                         "kind": _column_kind(vals),
+                         "filled": filled})
+        sheets.append({"name": _safe(lambda s=sheet: s.name, ""),
+                       "rows": int(_safe(lambda s=sheet: s.rows, 0) or 0),
+                       "cols": ncol, "columns": cols})
+    return sheets
+
+
 def inspect(graph=""):
     def run():
         op = origin()
         pages = [{"name": p.name, "kind": type(p).__name__,
                   "lname": _safe(lambda p=p: p.lname, "")} for p in op.pages()]
         out = {"pages": pages, "handles": sorted(_handles)}
+        # Sheet/column summaries for the data pages: without them "which book has my
+        # numbers" cost one origin_read_sheet per book.
+        books = []
+        for p in op.pages("w"):
+            if type(p).__name__ != "WBook":
+                continue
+            books.append({"book": _safe(lambda p=p: p.name, ""),
+                          "sheets": _book_summary(p)})
+        if books:
+            out["books"] = books
         page = _graph_of(op, graph)
         if page is None and str(graph or "").strip():
             # A handle that no longer exists must not degrade into "here are the
@@ -4867,6 +4950,7 @@ def _match_required(required, detected):
 def _data_shape_notes(data):
     """Problems with an inline data dict that would make rendering fail anyway."""
     notes = []
+    lengths = {}
     for col, values in data.items():
         if not isinstance(values, (list, tuple)):
             notes.append("列 %r 的值不是列表（%s）" % (col, type(values).__name__))
@@ -4874,11 +4958,26 @@ def _data_shape_notes(data):
         if not values:
             notes.append("列 %r 是空的（0 行）" % col)
             continue
+        lengths[col] = len(values)
         bad = [v for v in values if v is not None and not isinstance(v, (int, float))]
         if bad:
             notes.append("列 %r 里有非数值项（例如 %r）：内联 columns 只收数值，"
                          "文本分类列要先编码，或改用 source 走文件导入"
                          % (col, bad[0]))
+            continue
+        # All-missing and all-NaN columns pass every check above and then die inside
+        # the plot ("plot_empty_column"): measured 2026-12-02, chart_check answered ok
+        # for a column of five NaNs.
+        nums = [v for v in values if isinstance(v, (int, float))]
+        if not nums:
+            notes.append("列 %r 一个有效数值都没有（全是 null）：画不出图" % col)
+        elif all(v != v for v in nums):
+            notes.append("列 %r 全是 NaN：画不出图" % col)
+    if len(set(lengths.values())) > 1:
+        # Ragged columns die inside write_block with bad_arguments, so the dry run has
+        # to say it: measured, xps with 3 vs 2 values answered "ok" here.
+        notes.append("各列长度不一致（%s）：内联 columns 要求等长"
+                     % ", ".join("%s=%d" % (c, n) for c, n in sorted(lengths.items())))
     return notes
 
 
@@ -4989,6 +5088,25 @@ def chart_check(name, data=None, columns=None):
             issues.append("这个预设要的列 %r 在你的数据里找不到（数据列：%s）"
                           % (req, ", ".join(detected) or "无"))
     issues.extend(shape_notes)
+    # The dry run has to agree with the renderer: 13 of the 40 presets cannot be drawn
+    # here at all (box/radar/sankey/3d...) and two need a second Y column. Answering
+    # "ok" for them made this check worthless exactly where it was needed — measured
+    # 2026-12-02, grouped_box answered ok and then chart_render refused by name.
+    drawable, kind_note = None, ""
+    try:
+        drawable, kind_note = _preset_kind(tpl.get("default_plot_kind"))
+    except OriginError as exc:
+        issues.append("这个预设的图类型画不出来：%s" % exc.message)
+    if len(required) > 2 and not tpl.get("value_column"):
+        issues.append("这个预设要 %d 列（%s），但只声明了 X/Y 怎么取：渲染会只画前两列，"
+                      "第三个值列不会被用到"
+                      % (len(required), ", ".join(required)))
+    if len(required) < 2:
+        # A one-column preset (histogram / particle size) cannot be drawn by the
+        # x/y path at all; the renderer refuses with preset_needs_two_columns and the
+        # dry run used to answer "ok" right before that.
+        issues.append("这个预设只要 %d 列（%s），x/y 画图至少要两列：渲染会拒绝，"
+                      "改用 origin_plot / origin_matrix" % (len(required), ", ".join(required)))
     unmatched = [r for r in required if matched.get(r) is None]
     return sanitize({"status": "ok" if not issues else "warning", "template": tpl["name"],
                      "required_columns": required,
@@ -5048,6 +5166,7 @@ def chart_render(name, source="", columns=None, x=None, y=None, output_dir="",
     kind, kind_note = _preset_kind(plot_type or preset.get("default_plot_kind"))
     required = [str(r) for r in (preset.get("required_columns") or ())]
     matched = checked.get("matched") or {}
+    group_note = ""
 
     def position(which):
         if which is not None:
@@ -5079,7 +5198,29 @@ def chart_render(name, source="", columns=None, x=None, y=None, output_dir="",
                 ["这个预设更像「单列分布图」（直方图/粒径/混淆矩阵），"
                  "origin_plot / origin_matrix 才是能画它的工具",
                  "或者 y= 指一列别的数值列"])
-        y = names.index(matched[required[1]]) + 1
+        # With three required columns (category/group/value) the SECOND one is the
+        # grouping, not the thing being plotted: measured 2026-12-02, stacked_bar drew
+        # the group codes 1,2,3,4 as the bar heights and labelled the legend "group"
+        # while the caller's `value` column (100,200,300,400) was never used — and it
+        # came back proof_level "verified". The value column is the LAST required one
+        # unless the preset says otherwise.
+        value_req = preset.get("value_column") or required[-1]
+        if matched.get(value_req) is None:
+            raise OriginError(
+                "preset_columns_mismatch",
+                "%s 预设要画的值列 %r 在数据里找不到（数据列：%s）"
+                % (name, value_req, ", ".join(names) or "无"),
+                ["用 y= 显式指定要画的值列",
+                 "required_columns 见 origin_chart_presets"])
+        y = names.index(matched[value_req]) + 1
+        if len(required) > 2:
+            # Say it: the grouping column shapes the layout in the preset's own picture
+            # and this path draws a single series, so the caller must not think the
+            # groups were honoured.
+            grouping = [r for r in required[1:-1]]
+            if grouping:
+                group_note = ("预设还要求分组列 %s：这条路径画的是单序列，分组没有体现"
+                              % ", ".join(grouping))
     titles = preset.get("default_axis_titles") or {}
     xt = x_title if x_title is not None else titles.get("x", "")
     yt = y_title if y_title is not None else titles.get("y", "")
@@ -5091,6 +5232,8 @@ def chart_render(name, source="", columns=None, x=None, y=None, output_dir="",
     if kind_note:
         notes.append("预设要求 %r，实际画的是 %r：%s"
                      % (preset.get("default_plot_kind"), kind, kind_note))
+    if group_note:
+        notes.append(group_note)
     for extra_key, label in (("y2", "第二 Y 轴"), ("z", "Z 轴")):
         if titles.get(extra_key):
             notes.append("预设还给了%s标题 %r，这条路径只设了单层的 X/Y 标题，那一项没有生效"

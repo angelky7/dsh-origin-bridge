@@ -767,6 +767,49 @@ def test_view_width_reporting():
                   any("3216" in w for w in (out.get("warnings") or [])), out.get("warnings"))
 
 
+def test_inspect_book_summary():
+    """inspect now answers "which book has my numbers" without a second round trip."""
+    class Sheet(object):
+        name = "Sheet1"
+        rows = 3
+        cols = 2
+
+        def to_list(self, col):
+            return [1.0, 2.0, 3.0] if col == 0 else ["a", "b", None]
+
+        def get_label(self, col, kind="L"):
+            if kind == "L":
+                return ["x", "tag"][col]
+            if kind == "U":
+                return ["s", ""][col]
+            return ""
+
+    class Book(object):
+        name = "Book1"
+        lname = ""
+        __class__ = type("WBook", (), {})
+
+        def __iter__(self):
+            return iter([Sheet()])
+
+        def __len__(self):
+            return 1
+
+    book = Book()
+    book.__class__ = type("WBook", (), {})
+    summary = originlab._book_summary(book)
+    check("inspect summarises every sheet", len(summary) == 1 and summary[0]["name"] == "Sheet1",
+          summary)
+    cols = summary[0]["columns"]
+    check("a numeric column is reported as numeric with its filled count",
+          cols[0]["kind"] == "numeric" and cols[0]["filled"] == 3, cols[0])
+    check("a text column is reported as text and missing cells are not counted",
+          cols[1]["kind"] == "text" and cols[1]["filled"] == 2, cols[1])
+    check("units come along", cols[0]["units"] == "s", cols[0])
+    check("an empty book yields an empty list",
+          originlab._book_summary(type("WBook", (), {"__iter__": lambda s: iter([])})()) == [])
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="origin_bridge_evidence_")
     try:
@@ -790,6 +833,7 @@ def main():
         test_date_serials(tmp)
         test_file_verification(tmp)
         test_view_width_reporting()
+        test_inspect_book_summary()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

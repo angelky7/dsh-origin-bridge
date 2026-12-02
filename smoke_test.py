@@ -314,8 +314,16 @@ def main():
     check("legend auto-generates one row per curve",
           lg.get("ok") and len([r for r in (lg.get("text") or "").splitlines() if "%(" in r]) == 2,
           (lg.get("text"), lg.get("code")))
-    check("legend position read back", lg.get("proof_level") == "verified",
+    # The row count matches, but the text still holds unexpanded tokens, so the visible
+    # names are Origin's rendering and not something we read back. 0.4.26 says that
+    # instead of calling it verified — the position, which IS read back, stays applied.
+    check("legend position read back", any(a.get("op") == "position:inside_top_right"
+                                           for a in (lg.get("applied") or [])),
           (lg.get("applied"), lg.get("failed")))
+    check("and an auto legend with unexpanded tokens is not called verified",
+          lg.get("proof_level") in ("readback_only", "partial")
+          and any(u.get("op") == "auto_from_columns" for u in (lg.get("unverified") or [])),
+          (lg.get("proof_level"), lg.get("unverified")))
     lg2 = rpc.tool("origin_legend", {"graph": ms.get("graph"), "entries": ["first", "second"],
                                      "position": "inside_bottom_left"})
     check("legend entries override", lg2.get("ok") and "first" in (lg2.get("text") or "")

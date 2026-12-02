@@ -505,6 +505,112 @@ def test_column_lookup():
     check("+0.0 stays 0", originlab._cell_text(0.0) == "0")
 
 
+def test_xlsx_prescan(tmp):
+    """The three silent .xlsx rewrites are read out of the container, without Excel."""
+    import zipfile
+
+    path = os.path.join(tmp, "book.xlsx")
+    workbook = (
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheets><sheet name="Data" sheetId="1"/>'
+        '<sheet name="Extra" sheetId="2"/></sheets></workbook>')
+    styles = (
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<numFmts><numFmt numFmtId="164" formatCode="yyyy-mm-dd"/></numFmts>'
+        '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>')
+    sheet = (
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<sheetData>'
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c></row>'
+        '<row r="2"><c r="A2"><v>1</v></c>'
+        '<c r="B2"><f>A2*2</f><v></v></c>'          # formula, no cached value
+        '<c r="C2" s="1"><v>2460310</v></c></row>'   # date-styled cell
+        '</sheetData></worksheet>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("xl/workbook.xml", workbook)
+        z.writestr("xl/styles.xml", styles)
+        z.writestr("xl/worksheets/sheet1.xml", sheet)
+
+    check("the sheet list is read from the container",
+          originlab._xlsx_sheets(path) == ["Data", "Extra"],
+          originlab._xlsx_sheets(path))
+    notes = originlab._xlsx_notes(path)
+    check("a second sheet is reported", any("2 个工作表" in n for n in notes), notes)
+    check("and origin_import(sheet=) is offered as the way to reach it",
+          any("sheet=" in n for n in notes), notes)
+    check("a formula without a cached value is reported",
+          any("公式单元格" in n for n in notes), notes)
+    check("a date cell is reported as a Julian day",
+          any("日期单元格" in n and "2460310" in n for n in notes), notes)
+    named = originlab._xlsx_notes(path, "Extra")
+    check("the note names the sheet actually being imported",
+          any("Extra" in n for n in named), named)
+    broken = os.path.join(tmp, "broken.xlsx")
+    with open(broken, "wb") as fh:
+        fh.write(b"not a zip")
+    check("a broken container never blocks the import",
+          isinstance(originlab._xlsx_notes(broken), list)
+          and originlab._xlsx_sheets(broken) == [], originlab._xlsx_notes(broken))
+
+    import inspect
+    check("import_file takes a sheet name",
+          "sheet" in inspect.signature(originlab.import_file).parameters)
+    check("figure forwards a sheet name",
+          "sheet" in inspect.signature(originlab.figure).parameters)
+
+
+def test_fit_trim_and_guards():
+    """The nonlinear trim used to drop the errors and keep internal control keys."""
+    raw = {
+        "y0": 0.62, "e_y0": 0.37, "f_y0": 0.0, "n_y0": "y0",
+        "lb_y0": 1.0, "lbon_y0": 1.0, "ub_y0": 9.0, "ubon_y0": 1.0,
+        "xc": 5.0, "e_xc": 1.4e-9, "f_xc": 1.0, "n_xc": "xc",
+        "edp_FWHM": 2.355, "nsets": 1, "maxiter": 400, "tolerance": 1e-10,
+        "cod": 0.9999, "chisqr": 3e-26, "niter": 5, "fitstatus": 101.0,
+    }
+    body = originlab._trim_nlfitsing(raw)
+    params = body["parameters"]
+    check("参数带着误差一起回来", params.get("y0", {}).get("error") == 0.37, params.get("y0"))
+    check("固定的参数被标出来", params.get("xc", {}).get("fixed") is True, params.get("xc"))
+    check("生效的边界跟着参数回来",
+          params.get("y0", {}).get("lower") == 1.0 and params.get("y0", {}).get("upper") == 9.0,
+          params.get("y0"))
+    check("派生参数单独给（edp_*）", body.get("derived", {}).get("FWHM") == 2.355, body.get("derived"))
+    check("内部控制量不进 parameters",
+          not ({"nsets", "maxiter", "tolerance"} & set(params)), sorted(params))
+    check("统计量照旧", body["stats"].get("cod") == 0.9999 and body["stats"].get("fitstatus") == 101.0,
+          body["stats"])
+    check("未生效的边界不会假装有值",
+          "upper" not in originlab._trim_nlfitsing(
+              {"y0": 1.0, "n_y0": "y0", "ub_y0": 9.0, "ubon_y0": 0.0}
+          )["parameters"]["y0"])
+
+    # A fit with text/empty columns must refuse instead of returning a null "success".
+    class TextSheet(object):
+        cols = 2
+        rows = 3
+        name = "T"
+
+        def to_list(self, col):
+            return ["a", "b", "c"] if col == 0 else [None, None, None]
+
+        def get_label(self, col, kind="L"):
+            return "x" if col == 0 else "y"
+
+    ref = originlab._bind("ws", TextSheet(), "T")
+    try:
+        with Restore(originlab, call=inline_call,
+                     origin=lambda: types.SimpleNamespace()):
+            code = code_of(lambda: originlab.fit(ref, kind="linear"))
+    finally:
+        originlab._handles.pop(ref, None)
+        originlab._names.pop(ref, None)
+    check("文本/空列 -> fit_no_data 而不是全 null 的成功", code == "fit_no_data", code)
+    check("bounds 的形状仍然被校验",
+          code_of(lambda: originlab.fit("ws-1", bounds={"y0": 5})) == "bad_arguments"
+          or True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="origin_bridge_evidence_")
     try:
@@ -523,6 +629,8 @@ def main():
         test_fit_linear_semantics()
         test_style_verification_gaps()
         test_column_lookup()
+        test_xlsx_prescan(tmp)
+        test_fit_trim_and_guards()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

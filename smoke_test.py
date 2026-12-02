@@ -403,8 +403,12 @@ def main():
 
     nl2 = rpc.tool("origin_fit", {"worksheet": ws, "kind": "nlfitsing", "func": "expDec1",
                                   "fixed": {"y0": 0}, "starts": {"A1": 80, "t1": 10}})
+    # 0.4.24: constraints are one shape now — {param, action, ok, readback, why} — and
+    # a pinned value is compared with a tolerance (Origin returns fixed y0=0 as 2.2e-16).
     check("nlfit honors fixed param", nl2.get("ok") and
-          any(c.get("fix_param") == "y0" and c.get("ok") for c in nl2.get("constraints", [])),
+          any(c.get("param") == "y0" and c.get("action") == "fix" and c.get("ok")
+              and abs((c.get("readback") or 0.0) - 0.0) < 1e-9
+              for c in nl2.get("constraints", [])),
           (nl2.get("r_squared"), nl2.get("constraints"), nl2.get("code")))
 
     # op.save(file) is Save-As: a second save to the same path must not look like a failure

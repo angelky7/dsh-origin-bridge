@@ -76,16 +76,19 @@ TOOLS = [
     },
     {
         "name": "origin_import",
-        "description": "把本地数据文件导入 Origin 新建的工作表。支持 .dat/.csv/.txt/.tsv/.xls/.xlsx/.wks，以及电化学工作站的二进制 .bin（CV/LSV/EIS/i-t，头部带 80F21B00 魔数那种）。返回 worksheet 句柄和列清单，后续步骤原样传回该句柄。.bin 会带 role_confidence：ambiguous 表示两列同量级、分不清电势/电流，这时先 origin_view 看图再定轴标题。",
+        "description": "把本地数据文件导入 Origin 新建的工作表。支持 .dat/.csv/.txt/.tsv/.xls/.xlsx/.wks，以及电化学工作站的二进制 .bin（CV/LSV/EIS/i-t，头部带 80F21B00 魔数那种）。返回 worksheet 句柄和列清单，后续步骤原样传回该句柄。.bin 会带 role_confidence：ambiguous 表示两列同量级、分不清电势/电流，这时先 origin_view 看图再定轴标题。多工作表的 Excel 只导第一个——要别的就用 sheet=（实测只认工作表名字，数字序号会得到 0 行）。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "数据文件绝对路径"},
                 "book_name": {"type": "string", "description": "可选：设给工作表的长名（Long Name），不是短名"},
+                "sheet": {"type": "string",
+                          "description": "可选：Excel/工作簿里要导入的工作表**名字**（省略=第一个）。传给 Origin 的 sel= 参数，只认名字"},
             },
             "required": ["path"],
         },
-        "run": lambda a: originlab.import_file(a["path"], a.get("book_name", "")),
+        "run": lambda a: originlab.import_file(a["path"], a.get("book_name", ""),
+                                               a.get("sheet", "")),
     },
     {
         "name": "origin_write",
@@ -323,6 +326,8 @@ TOOLS = [
                 "template": {"type": "string", "description": "Origin 图模名，如 line/scatter/doubley；省略走默认 plotxy"},
                 "legend": {"type": ["boolean", "array"], "default": False,
                            "description": "true=按列长名自动生成图例；或给名称列表写死"},
+                "sheet": {"type": "string",
+                          "description": "源是多工作表 Excel 时，要导哪个工作表（名字，省略=第一个）"},
             },
         },
         "run": lambda a: originlab.figure(
@@ -332,7 +337,7 @@ TOOLS = [
             width=a.get("width", 1600), output_dir=a.get("output_dir", ""),
             export_path=a.get("export_path", ""), project_path=a.get("project_path", ""),
             do_project=a.get("do_project"), template=a.get("template", ""),
-            legend=a.get("legend", False)),
+            legend=a.get("legend", False), sheet=a.get("sheet", "")),
     },
     {
         "name": "origin_exit",

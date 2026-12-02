@@ -1761,7 +1761,27 @@ def read_file(path, comment=None):
     return sanitize(parsed)
 
 
-def _xlsx_notes(path):
+def _xlsx_sheets(path):
+    """Sheet names inside an .xlsx, in workbook order ([] when it cannot be read).
+
+    Used twice: to say which sheets an import will skip, and to answer
+    sheet_not_found with the names that do exist.
+    """
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    try:
+        with zipfile.ZipFile(path) as z:
+            if "xl/workbook.xml" not in z.namelist():
+                return []
+            root = ET.fromstring(z.read("xl/workbook.xml"))
+            return [s.get("name") or "?" for s in root.iter(NS + "sheet")]
+    except Exception:                   # noqa: BLE001 - never block the import
+        return []
+
+
+def _xlsx_notes(path, want_sheet=""):
     """What an .xlsx will NOT import faithfully, read straight from the container.
 
     Measured 2026-11-27 with originpro 1.1.15 / OriginPro 2024:
@@ -1780,14 +1800,10 @@ def _xlsx_notes(path):
 
     NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
     notes = []
+    sheets = _xlsx_sheets(path)
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
-            sheets = []
-            if "xl/workbook.xml" in names:
-                root = ET.fromstring(z.read("xl/workbook.xml"))
-                sheets = [s.get("name") or "?"
-                          for s in root.iter(NS + "sheet")]
             # Which style ids are dates?
             date_styles = set()
             if "xl/styles.xml" in names:
@@ -1833,9 +1849,11 @@ def _xlsx_notes(path):
         return ["读不了这个 Excel 容器来做预览检查（%s）；导入结果以 Origin 实际读到的为准"
                 % str(exc)[:80]]
     if len(sheets) > 1:
-        notes.append("这个文件有 %d 个工作表（%s），origin_import 只导第一个：%s；"
-                     "其余的要另存成单独文件再导"
-                     % (len(sheets), ", ".join(sheets[:6]), sheets[0]))
+        chosen = want_sheet or sheets[0]
+        notes.append("这个文件有 %d 个工作表（%s），origin_import 这次导入的是：%s；"
+                     "要导另一个就把 sheet= 设成它的名字（实测 Origin 只认工作表名，"
+                     "数字序号 '2' 会得到 0 行）"
+                     % (len(sheets), ", ".join(sheets[:6]), chosen))
     if blank_formulas:
         notes.append("有 %d 个公式单元格没有缓存值（Excel 存盘时没算出来），导入后是 0 而不是公式结果："
                      "先在 Excel 里打开并另存一次，或把结果粘成数值" % blank_formulas)
@@ -1867,7 +1885,14 @@ def _import_ascii(op, path, book_name, parsed):
     return ws
 
 
-def import_file(path, book_name=""):
+def import_file(path, book_name="", sheet=""):
+    """Import a file into a new sheet.
+
+    `sheet` picks a worksheet inside a multi-sheet container (.xlsx/.xls/.wks); it is
+    the only way to reach anything past the first sheet — measured 2026-11-27,
+    `from_file(sel="Second")` works and `sel="2"` returns an empty sheet, so the value
+    has to be the sheet NAME.
+    """
     path = os.path.abspath(os.path.expanduser(path))
     if not os.path.isfile(path):
         raise OriginError("file_not_found", "文件不存在：%s" % path)
@@ -1925,15 +1950,28 @@ def import_file(path, book_name=""):
 
         # Look inside the container first: formulas without cached values import as 0,
         # extra sheets are dropped, and dates arrive as Julian days. All silent.
-        pre_notes = _xlsx_notes(path) if ext == ".xlsx" else []
+        want_sheet = str(sheet or "").strip()
+        pre_notes = _xlsx_notes(path, want_sheet) if ext == ".xlsx" else []
         ws = op.new_sheet(lname=book_name or "")
         try:
-            ws.from_file(path)
+            if want_sheet:
+                ws.from_file(path, sel=want_sheet)
+            else:
+                ws.from_file(path)
         except Exception as exc:            # noqa: BLE001
             raise OriginError("import_failed", "Origin 读这个表格时报错：%s" % str(exc)[:140],
                               ["确认文件没被占用、不是改了扩展名的另一种格式",
                                "在 Excel 里另存为 .xlsx 再试"])
         info = _sheet_info(ws)
+        if not info["rows"] and want_sheet:
+            # sel=<unknown name> is not an error to Origin: it just imports nothing.
+            known = _xlsx_sheets(path) if ext == ".xlsx" else []
+            raise OriginError(
+                "sheet_not_found",
+                "这个文件里没有叫 %r 的工作表（读回来 0 行）" % want_sheet,
+                (["实际的工作表：%s" % ", ".join(known)] if known else []) +
+                ["sheet= 只认工作表名字；数字序号（'2'）在 Origin 里会得到 0 行",
+                 "省略 sheet 就导第一个"])
         if not info["rows"]:
             raise OriginError("import_empty", "读进来了但是 0 行：%s" % path,
                               pre_notes + [
@@ -1941,6 +1979,8 @@ def import_file(path, book_name=""):
                                   "二进制 .xls（BIFF）没有自研解析器，先另存成 .xlsx 或 .csv",
                                   "先 origin_read_file 看文本文件的结构"])
         warns = list(pre_notes)
+        if want_sheet:
+            info["sheet"] = want_sheet
         if not _numeric_columns(ws):
             # Origin happily turns prose into a one-row text sheet; saying rows=1
             # and calling it a success is how a bad file reaches a plot step.
@@ -2367,8 +2407,25 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
     return call(run)
 
 
+def _lt_recalc():
+    """Recalculate every Fx column in the project; True when the command ran.
+
+    `run -p au` is what the Origin GUI's "Recalculate" does. Neither the column's
+    recalc property (col(2).recalc = N returns False and reads back 0 — measured
+    2026-11-27) nor setting the formula fills values on its own.
+    """
+    return bool(origin().lt_exec("run -p au;"))
+
+
 def column_formula(worksheet, col, formula, label="", units=""):
-    """Set a column formula (Fx) so the column recomputes from its siblings."""
+    """Set a column formula (Fx) and recalculate it once.
+
+    Measured limits this documents instead of glossing over: Origin does not
+    recalculate a formula column when a source cell changes, so numbers read back
+    later (origin_read_sheet, CSV export) can be stale unless something triggers a
+    recalc. This tool recalculates when it sets the formula; for later edits use
+    origin_labtalk(script="run -p au;").
+    """
     ws = _resolve("ws", worksheet)
     if ws is None:
         raise OriginError("worksheet_not_found", "工作表句柄无效：%s" % worksheet)
@@ -2377,7 +2434,12 @@ def column_formula(worksheet, col, formula, label="", units=""):
 
     def run():
         idx = _col_index(ws, col) if _col_exists(ws, col) else _extend_to(ws, col)
-        prev_formula = _safe(lambda: str(ws.get_formula(idx)), "")
+        # originpro's WSheet has NO get_formula (measured 2026-11-27: hasattr is False),
+        # so `prev_formula` was always "" and re-setting the same formula was reported
+        # as "the values did not change, Origin may not have run it". Read the stored
+        # expression off the column object instead.
+        prev_formula = str(_safe(
+            lambda: ws._find_col(idx).GetStrProp("formula"), "") or "")
         before = [v for v in _safe(lambda: list(ws.to_list(idx)), []) if v is not None]
         # originpro 1.1.15 documents set_formula's column as 1-offset, but it is
         # 0-based here: passing idx+1 grabs a non-existent column and the library
@@ -2387,6 +2449,11 @@ def column_formula(worksheet, col, formula, label="", units=""):
             _safe(lambda: ws.set_label(idx, label, "L"))
         if units:
             _safe(lambda: ws.set_label(idx, units, "U"))
+        # Setting Fx does not fill the column by itself, and Origin does not recalculate
+        # a formula column when a sibling changes (measured: source 1,2,3 -> 50,2,3 left
+        # the formula column at 2,4,6 until "run -p au"). Recalculate once here so the
+        # values this call reports are the ones the formula actually produces.
+        recalc_ran = _safe(_lt_recalc, False)
         vals = _safe(lambda: [v for v in ws.to_list(idx) if v is not None], [])
         info = _sheet_info(ws)
         if not vals:
@@ -2397,17 +2464,28 @@ def column_formula(worksheet, col, formula, label="", units=""):
                                "列号用 Col(1) 这种当前表写法试试"])
         warns = []
         proof = "verified"
-        if before and before == vals and prev_formula.strip() != str(formula).strip():
+        same_values = bool(before) and before == vals
+        changed_formula = prev_formula.strip() != str(formula).strip()
+        if same_values and changed_formula:
             # A bogus LabTalk formula on a column that already had data leaves the
             # old numbers in place, so "computed_rows > 0" alone cannot prove much.
             warns.append("改了公式但这一列的数值一个都没变（%d 行原样保留）：Origin 可能没有执行它"
                          % len(vals))
             proof = "unverified"
+        elif same_values and not changed_formula:
+            # Same formula, same numbers: that is the correct outcome, not a failure.
+            warns.append("这一列本来就是这条公式、算出来也没变（重设同一公式属正常）")
+        if not recalc_ran:
+            warns.append("设置公式后没能触发重算（run -p au 返回失败）：列里的值可能还是旧的，"
+                         "origin_read_sheet 前先 origin_labtalk(script=\"run -p au;\")")
+            proof = "unverified"
         return sanitize({"column": idx + 1, "formula": str(formula),
                          "computed_rows": len(vals), "first": vals[0], "last": vals[-1],
+                         "previous_formula": prev_formula,
+                         "recalculated": bool(recalc_ran),
                          "columns": info["columns"], "warnings": warns, "proof_level": proof,
-                         **({} if proof == "verified"
-                            else {"next_actions": ["origin_inspect 看这一列现在到底是什么值"]})})
+                         **({"next_actions": ["origin_inspect 看这一列现在到底是什么值"]}
+                            if proof != "verified" else {})})
 
     return call(run)
 
@@ -3078,7 +3156,7 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
         if lab is None:
             raise OriginError("legend_failed", "这一层里没有 Legend 对象，也建不出来",
                               ["确认层里已经画了曲线（origin_inspect 看 plots 数）"])
-        applied, failed = [], []
+        applied, failed, unverified = [], [], []
 
         def attempt(desc, setter, getter=None, expect=None):
             try:
@@ -3086,8 +3164,16 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
             except Exception as exc:
                 failed.append({"op": desc, "error": str(exc)[:120]})
                 return
-            got = _safe(getter) if getter else None
-            ok = True if expect is None else (got == expect)
+            if getter is None or expect is None:
+                # No comparable expectation means no proof. Recording it as "applied"
+                # is how the auto-generated legend below used to be reported as verified
+                # without anything having changed (same root cause as origin_style in
+                # 0.4.23: `ok = True if expect is None`).
+                unverified.append({"op": desc, "readback": _safe(getter) if getter else None,
+                                   "why": "没有可比对的期望值，无法证明它生效了"})
+                return
+            got = _safe(getter)
+            ok = (got == expect)
             (applied if ok else failed).append({"op": desc, "readback": got,
                                                 **({} if ok else {"wanted": expect})})
 
@@ -3098,8 +3184,24 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
             attempt("text", lambda: setattr(lab, "text", text),
                     lambda: str(_safe(lambda: lab.text, "")).replace("\r\n", "\r"), text)
         else:
-            attempt("auto_from_columns", lambda: op.lt_exec("legend -r;"),
-                    lambda: _safe(lambda: len(str(_safe(lambda: lab.text, "")).splitlines())))
+            # `legend -r` regenerates one row per plot from the Y columns' long names.
+            # What we can prove: the command ran, and the text now has one non-empty
+            # row per plot. Measured 2026-11-27: with expect=None this branch reported
+            # "applied" even when lt_exec returned False and the old text stayed.
+            plots = len(_safe(lambda: lay.plot_list(), []) or [])
+            before_text = str(_safe(lambda: lab.text, ""))
+            ran = _safe(lambda: op.lt_exec("legend -r;"))
+            after_text = str(_safe(lambda: lab.text, ""))
+            rows = len([ln for ln in after_text.splitlines() if ln.strip()])
+            if plots and rows == plots:
+                applied.append({"op": "auto_from_columns", "readback": rows,
+                                "wanted": plots})
+            else:
+                failed.append({"op": "auto_from_columns", "readback": rows,
+                               "wanted": plots,
+                               "error": "图例行数 %d 与本层曲线数 %d 不符（lt_exec=%r，文字%s）"
+                                        % (rows, plots, ran,
+                                           "未变" if after_text == before_text else "变了")})
         placed = None
         if position:
             fx, fy = LEGEND_POSITIONS[position.lower()]
@@ -3123,8 +3225,9 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
                          "text": _safe(lambda: lab.text, ""),
                          "wanted_position": position, "anchor_data_coords": placed,
                          "applied": applied, "failed": failed,
-                         "proof_level": "verified" if applied and not failed else
-                                        ("unverified" if not applied else "partial"),
+                         **({"unverified": unverified} if unverified else {}),
+                         "proof_level": ("verified" if applied and not failed and not unverified
+                                         else ("partial" if applied else "unverified")),
                          "note": "图例锚点是图例中心，坐标为该层的数据坐标"})
 
     return call(run)
@@ -3461,14 +3564,46 @@ def _trim_linear(res):
             "dof": st.get("DOF"), "rmse": st.get("RMSESD")}
 
 
+_NL_CONTROL_KEYS = {"nsets", "replica", "constr", "constraints", "maxiter",
+                    "tolerance", "fitstatus", "niter"}
+
+
 def _trim_nlfitsing(res):
+    """Nonlinear result -> {parameters: {name: {value,error,fixed,bounds}}, stats}.
+
+    The old version kept every top-level key that was not a stat and did not contain an
+    underscore, which threw away the parameter ERRORS (`e_<p>`), the fixed flags
+    (`f_<p>`) and the derived parameters (`edp_*`) while keeping internal control keys
+    (nsets/maxiter/tolerance) — the opposite of what a caller needs (measured
+    2026-11-27). Now a parameter is recognised by its name key `n_<p>` == p, and its
+    error/fixed/bounds are attached to it.
+    """
     stats = {k: res[k] for k in FIT_STATS if k in res}
     params = {}
-    for k, v in res.items():
-        if k in stats or "_" in k:
+    for key, name in res.items():
+        if not key.startswith("n_") or not isinstance(name, str) or not name:
             continue
-        params[k] = v
-    return {"parameters": params, "stats": stats}
+        entry = {"value": res.get(name), "error": res.get("e_" + name)}
+        try:
+            fixed_flag = float(res.get("f_" + name))
+            if fixed_flag:
+                entry["fixed"] = True
+        except (TypeError, ValueError):
+            pass
+        for tag, keys in (("lower", ("lb_" + name, "lbon_" + name)),
+                          ("upper", ("ub_" + name, "ubon_" + name))):
+            bound, on = res.get(keys[0]), res.get(keys[1])
+            try:
+                if on and float(on):
+                    entry[tag] = bound
+            except (TypeError, ValueError):
+                pass
+        params[name] = entry
+    derived = {k[4:]: v for k, v in res.items() if k.startswith("edp_")}
+    out = {"parameters": params, "stats": stats}
+    if derived:
+        out["derived"] = derived
+    return out
 
 
 def fit(worksheet, x=1, y=2, kind="linear", func="", fixed=None, starts=None,
@@ -3517,28 +3652,71 @@ def fit(worksheet, x=1, y=2, kind="linear", func="", fixed=None, starts=None,
     def run():
         op = origin()
         xi, yi = _col_index(ws, x), _col_index(ws, y)
+
+        def numbers(idx):
+            vals = _safe(lambda i=idx: list(ws.to_list(i)), []) or []
+            return [v for v in vals
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v]
+
+        nx, ny = numbers(xi), numbers(yi)
+        if len(nx) < 2 or len(ny) < 2:
+            # Text columns, empty columns and single-point columns used to come back as
+            # a "successful" fit full of nulls with no warning (measured 2026-11-27).
+            raise OriginError(
+                "fit_no_data",
+                "这两列的有效数值不够拟合：x 有 %d 个、y 有 %d 个（各至少要 2 个）"
+                % (len(nx), len(ny)),
+                ["用 origin_read_sheet 看列里到底是什么值",
+                 "文本/编码列要先 origin_formula 编码成数字"])
+        pmin = min(len(nx), len(ny))
+        if pmin < 3:
+            underdetermined = True
+        else:
+            underdetermined = False
+
         if kind == "linear":
             lf = op.LinearFit()
             lf.set_data(ws, xi, yi)
             notes = []
+            fixed_req = {}
             for name, val in (fixed or {}).items():
                 key = str(name).strip().lower()
                 if key not in ("slope", "intercept"):
-                    notes.append({"param": str(name), "ok": False,
+                    notes.append({"param": str(name), "action": "fix", "ok": False,
                                   "why": "linear 只认 Slope / Intercept"})
                     continue
-                if key == "slope":
-                    notes.append({"fix_slope": _safe(
-                        lambda v=val: lf.fix_slope(float(v)), "err") != "err"})
-                else:
-                    notes.append({"fix_intercept": _safe(
-                        lambda v=val: lf.fix_intercept(float(v)), "err") != "err"})
+                fixed_req[key] = _safe(lambda v=val: float(v), None)
+                setter = lf.fix_slope if key == "slope" else lf.fix_intercept
+                notes.append({"param": key.capitalize(), "action": "fix",
+                              "value": fixed_req[key],
+                              "ok": _safe(lambda s=setter, v=val: s(float(v)), "err") != "err"})
             res = lf.result()
-            if make_report:
-                _safe(lf.report)
+            pages = _safe(lambda: lf.report(), None) if make_report else None
             body = res if full else _trim_linear(res)
-            return sanitize({"kind": "linear", "constraints": notes,
-                             "trimmed": not full, **({"result": body} if full else {"fit": body})})
+            # Verify the pins against the returned coefficients: fix_slope returning
+            # None is not proof that the number landed.
+            fitted = body if isinstance(body, dict) and "slope" in body else {}
+            for key, want in fixed_req.items():
+                got = (fitted.get(key) or {}).get("value") if isinstance(
+                    fitted.get(key), dict) else fitted.get(key)
+                if want is not None and got is not None:
+                    for entry in notes:
+                        if entry.get("action") == "fix" and entry.get("param", "").lower() == key:
+                            entry["readback"] = got
+                            entry["ok"] = bool(entry["ok"]) and _close(got, want)
+                            if not entry["ok"]:
+                                entry["why"] = "固定值没落到结果里（读回 %r，要 %r）" % (got, want)
+            out = {"kind": "linear", "constraints": notes, "trimmed": not full,
+                   **({"result": body} if full else {"fit": body})}
+            if pages:
+                out["report_pages"] = pages
+            if underdetermined:
+                out["warnings"] = ["只有 %d 个有效点：linear 能算出数来，但拟合结果几乎没有意义"
+                                   % pmin]
+                out["proof_level"] = "unverified"
+            else:
+                out["proof_level"] = "verified"
+            return sanitize(out)
         if not func:
             raise OriginError("bad_arguments", "非线性拟合必须给 func",
                               ["预设名：%s" % ", ".join(sorted(FIT_PRESETS)),
@@ -3553,30 +3731,112 @@ def fit(worksheet, x=1, y=2, kind="linear", func="", fixed=None, starts=None,
                                "NLFit 需要 OriginPro 授权"])
         nl.set_data(ws, xi, yi)
         notes = []
+        wanted = {"start": {}, "fix": {}, "bounds": {}}
         for name, val in (starts or {}).items():
-            notes.append({"set_param": name, "ok": _safe(lambda n=name, v=val: nl.set_param(n, float(v)), "err") != "err"})
+            wanted["start"][str(name)] = _safe(lambda v=val: float(v), val)
+            _safe(lambda n=name, v=val: nl.set_param(n, float(v)))
         for name, val in (fixed or {}).items():
-            notes.append({"fix_param": name, "ok": _safe(lambda n=name, v=val: nl.fix_param(n, float(v)), "err") != "err"})
+            wanted["fix"][str(name)] = _safe(lambda v=val: float(v), val)
+            _safe(lambda n=name, v=val: nl.fix_param(n, float(v)))
         for name, pair in (bounds or {}).items():
-            lo, hi = (pair + [None, None])[:2] if isinstance(pair, (list, tuple)) else (None, None)
+            lo, hi = (list(pair) + [None, None])[:2]
+            wanted["bounds"][str(name)] = (lo, hi)
             if lo is not None:
-                _safe(lambda n=name, v=lo: nl.set_lbound(n, None, float(v)))
+                # ctrl is REQUIRED: originpro's _set_bound only switches the bound on
+                # when ctrl matches ">="/">" — passing None left lbon_<p> at 0, so the
+                # bound silently did nothing (measured 2026-11-27).
+                _safe(lambda n=name, v=lo: nl.set_lbound(n, ">=", float(v)))
+                if float(lo) == 0.0:
+                    # _set_bound skips a falsy val, so 0 has to be written directly.
+                    _safe(lambda n=name: nl._set("lb_%s" % n, 0.0))
             if hi is not None:
-                _safe(lambda n=name, v=hi: nl.set_ubound(n, None, float(v)))
-            notes.append({"bounds": name, "lo": lo, "hi": hi})
+                _safe(lambda n=name, v=hi: nl.set_ubound(n, "<=", float(v)))
+                if float(hi) == 0.0:
+                    _safe(lambda n=name: nl._set("ub_%s" % n, 0.0))
         nl.fit()
+        # report() must run BEFORE result(): measured, after result() it raises
+        # "You must call report() before calling result()" and the report is never
+        # produced — the old code called it after and swallowed the exception.
+        pages = _safe(lambda: nl.report(), None) if make_report else None
         res = nl.result()
-        if make_report:
-            _safe(nl.report)
         _safe(nl.__del__)
+        known = {str(res.get(k)) for k in res if k.startswith("n_")}
+        # Every constraint is now verified against the result this fit actually
+        # produced: a name Origin ignored shows up as missing from n_*, a pin as a
+        # falsy f_<p>, a bound as a disabled lbon_/ubon_ flag.
+        for name, val in wanted["start"].items():
+            notes.append({"param": name, "action": "start", "value": val,
+                          "ok": name in known,
+                          **({} if name in known else
+                             {"why": "Origin 不认识这个参数名：设了也等于没设"})})
+        for name, val in wanted["fix"].items():
+            flag = _safe(lambda n=name: res.get("f_%s" % n), None)
+            got = _safe(lambda n=name: res.get(n), None)
+            # Both the flag and the value: Origin can pin a parameter to within its own
+            # optimiser tolerance (fixed y0=0 came back as 2.2e-16), so compare with a
+            # relative tolerance instead of demanding bit equality.
+            ok = (name in known and bool(_safe(lambda f=flag: float(f), 0))
+                  and got is not None
+                  and (val is None or _close(got, val)))
+            notes.append({"param": name, "action": "fix", "value": val, "readback": got,
+                          "ok": ok,
+                          **({} if ok else
+                             {"why": "没有固定成功（f_%s=%r，读回 %r，参数%s）"
+                                     % (name, flag, got,
+                                        "不存在" if name not in known else "存在")})})
+        for name, (lo, hi) in wanted["bounds"].items():
+            lon = _safe(lambda n=name: res.get("lbon_%s" % n), None)
+            ubn = _safe(lambda n=name: res.get("ubon_%s" % n), None)
+            lbv = _safe(lambda n=name: res.get("lb_%s" % n), None)
+            ubv = _safe(lambda n=name: res.get("ub_%s" % n), None)
+            ok = name in known
+            if lo is not None:
+                ok = ok and bool(_safe(lambda v=lon: float(v), 0)) and _close(lbv, lo)
+            if hi is not None:
+                ok = ok and bool(_safe(lambda v=ubn: float(v), 0)) and _close(ubv, hi)
+            notes.append({"param": name, "action": "bounds", "lo": lo, "hi": hi,
+                          "readback": {"lower": lbv, "lower_on": lon,
+                                       "upper": ubv, "upper_on": ubn},
+                          "ok": ok,
+                          **({} if ok else {"why": "边界没有生效（lbon/ubon 为 0 或值不符）"})})
+        status = res.get("fitstatus") if isinstance(res, dict) else None
+        niter = res.get("niter") if isinstance(res, dict) else None
+        maxiter = res.get("maxiter") if isinstance(res, dict) else None
+        warns = []
+        converged = True
+        if isinstance(status, (int, float)) and status < 0:
+            converged = False
+            warns.append("拟合没有收敛（Origin fitstatus=%s）：参数只是迭代过程中的值，不能当结果用"
+                         % status)
+        if niter is not None and maxiter is not None:
+            try:
+                if float(niter) >= float(maxiter):
+                    converged = False
+                    warns.append("迭代次数撞到了上限（%s/%s）：换初值、固定一个参数或换函数再试"
+                                 % (niter, maxiter))
+            except (TypeError, ValueError):
+                pass
         r2 = res.get("cod") if isinstance(res, dict) else None
         body = res if full else _trim_nlfitsing(res)
-        return sanitize({"kind": "nlfitsing", "func": func, "r_squared": r2,
-                         "fit_status": res.get("fitstatus") if isinstance(res, dict) else None,
-                         "constraints": notes, "trimmed": not full,
-                         **({"note": "你给了 func，所以按非线性拟合执行（kind 省略时默认 linear）"}
-                            if switched else {}),
-                         **({"result": body} if full else {"fit": body})})
+        out = {"kind": "nlfitsing", "func": func, "r_squared": r2,
+               "fit_status": status, "niter": niter, "maxiter": maxiter,
+               "converged": converged,
+               "constraints": notes, "trimmed": not full,
+               "proof_level": "verified" if converged else "unverified",
+               **({"note": "你给了 func，所以按非线性拟合执行（kind 省略时默认 linear）"}
+                  if switched else {}),
+               **({"result": body} if full else {"fit": body})}
+        if pages:
+            out["report_pages"] = pages
+        if warns:
+            out["warnings"] = warns
+            out["next_actions"] = ["origin_view 看一眼拟合曲线形状再判断",
+                                   "换初值 starts=、固定一个参数 fixed=，或换更合适的函数"]
+        if underdetermined:
+            out.setdefault("warnings", []).append(
+                "只有 %d 个有效点拟合 %s：参数个数可能不少于数据点，结果几乎必然不可信" % (pmin, func))
+            out["proof_level"] = "unverified"
+        return sanitize(out)
 
     return call(run, timeout=300)
 
@@ -3995,7 +4255,7 @@ def exit_origin(save_to="", force=False):
 def figure(source="", columns=None, x=1, y=2, plot_type="line", title="",
            x_title="", y_title="", fmt="png", width=1600, output_dir="",
            export_path="", project_path="", do_project=None,
-           template="", legend=False):
+           template="", legend=False, sheet=""):
     """One call: data in -> graph -> styled -> image + editable .opju on disk.
 
     Files only land on disk when the caller gives a destination (output_dir /
@@ -4005,7 +4265,7 @@ def figure(source="", columns=None, x=1, y=2, plot_type="line", title="",
     t0 = time.time()
     steps = []
     if source:
-        info = import_file(source)
+        info = import_file(source, sheet=sheet)
         steps.append({"step": "import", "rows": info["rows"], "source": info["source"],
                       "channel": info.get("channel", ""), "warnings": info.get("warnings", [])})
     elif columns:

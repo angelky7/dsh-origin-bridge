@@ -122,14 +122,35 @@ def main():
         import openpyxl
         wbk = openpyxl.Workbook()
         sh = wbk.active
+        sh.title = "First"
         sh.append(["Temp", "Value"])
         for i in range(20):
             sh.append([i * 1.0, (i ** 0.5) * 3])
+        extra = wbk.create_sheet("Second")
+        extra.append(["P", "Q"])
+        for i in range(6):
+            extra.append([100.0 + i, 200.0 + i])
         xp = os.path.join(SANDBOX, "data.xlsx")
         wbk.save(xp)
         xr = rpc.tool("origin_import", {"path": xp})
         check("import xlsx", xr.get("rows") == 20 and xr.get("cols") == 2,
               (xr.get("rows"), xr.get("cols"), xr.get("code")))
+        # 0.4.24: the second sheet is reachable by NAME (Origin's sel= takes the name;
+        # a numeric index imports 0 rows). Before this there was no way at all.
+        xr2 = rpc.tool("origin_import", {"path": xp, "sheet": "Second"})
+        got2 = rpc.tool("origin_read_sheet", {"worksheet": xr2.get("worksheet"), "rows": 8})
+        col2 = (got2.get("columns") or [{}])[1]
+        vals2 = (got2.get("sample") or {}).get(col2.get("name")) or []
+        check("import the second sheet by name",
+              xr2.get("ok") is True
+              and any(isinstance(v, (int, float)) and v >= 200 for v in vals2),
+              (xr2.get("rows"), col2.get("name"), vals2[:4]))
+        check("the multi-sheet warning names what was imported and how to get the other",
+              any("sheet=" in w for w in (xr2.get("warnings") or [])),
+              xr2.get("warnings"))
+        xr3 = rpc.tool("origin_import", {"path": xp, "sheet": "NoSuchSheet"})
+        check("an unknown sheet name is sheet_not_found, not an empty import",
+              xr3.get("code") == "sheet_not_found", xr3.get("code"))
     except ImportError:
         print("SKIP  import xlsx (openpyxl not installed in this venv)")
 
@@ -366,6 +387,61 @@ def main():
     by_handle = rpc.tool("origin_read_sheet", {"worksheet": "ws-999"})
     check("a stale handle is refused by name, not by COM",
           by_handle.get("code") == "worksheet_not_found", by_handle.get("code"))
+
+    # 0.4.24: fit/formula honesty. Each of these was measured wrong on the 0.4.23 tree.
+    fit_sheet = rpc.tool("origin_write", {"columns": {
+        "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0],
+        "y": [0.5 + 3.0 * (2.718281828459045 ** (-((i - 5) ** 2) / 2.0)) for i in
+              [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]]}})
+    fws = fit_sheet.get("worksheet")
+    bounded = rpc.tool("origin_fit", {"worksheet": fws, "x": 1, "y": 2, "kind": "gauss",
+                                      "bounds": {"y0": [1.0, None]}})
+    cons = bounded.get("constraints") or []
+    bound = next((c for c in cons if c.get("action") == "bounds"), {})
+    check("nonlinear bounds really switch on (lbon flag + value)",
+          bound.get("ok") is True and (bound.get("readback") or {}).get("lower_on"),
+          bound)
+    unknown = rpc.tool("origin_fit", {"worksheet": fws, "x": 1, "y": 2, "kind": "gauss",
+                                      "fixed": {"nope": 1.0}})
+    bad = next((c for c in (unknown.get("constraints") or [])
+                if c.get("param") == "nope"), {})
+    check("a parameter Origin does not know is reported as failed, not ok",
+          bad.get("ok") is False and bool(bad.get("why")), bad)
+    # Straight-line data fitted with a Gauss: Origin burns every iteration and does not
+    # converge; that used to come back as a plain success with a flattering r².
+    liney = rpc.tool("origin_write", {"columns": {"x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                                                  "y": [2.0, 4.0, 6.0, 8.0, 10.0, 12.0]}})
+    noconv = rpc.tool("origin_fit", {"worksheet": liney.get("worksheet"), "x": 1, "y": 2,
+                                     "kind": "gauss"})
+    check("an unconverged fit is reported, not sold as success",
+          noconv.get("converged") is False and bool(noconv.get("warnings"))
+          and noconv.get("proof_level") == "unverified",
+          (noconv.get("converged"), noconv.get("fit_status"), noconv.get("warnings")))
+    report = rpc.tool("origin_fit", {"worksheet": fws, "x": 1, "y": 2, "kind": "gauss",
+                                     "make_report": True})
+    check("make_report actually produces report pages and names them",
+          bool(report.get("report_pages")), report.get("report_pages") or report.get("code"))
+    # A y column of text: previously a "successful" fit full of nulls.
+    texty = rpc.tool("origin_write", {"headers": ["x", "label"],
+                                      "rows": [[1.0, "a"], [2.0, "b"], [3.0, "c"]]})
+    fittext = rpc.tool("origin_fit", {"worksheet": texty.get("worksheet"), "x": 1, "y": 2,
+                                      "kind": "linear"})
+    check("a text y column is fit_no_data, not a null success",
+          fittext.get("code") == "fit_no_data", fittext.get("code"))
+
+    # formula: setting it must recalculate once, and re-setting the same one must not
+    # be reported as "Origin may not have run it".
+    fx = rpc.tool("origin_write", {"columns": {"a": [1.0, 2.0, 3.0]}})
+    f1 = rpc.tool("origin_formula", {"worksheet": fx.get("worksheet"), "col": 2,
+                                     "formula": "Col(1)*2", "label": "twice"})
+    check("setting a formula recalculates the column", f1.get("recalculated") is True
+          and f1.get("first") == 2.0, (f1.get("recalculated"), f1.get("first")))
+    f2 = rpc.tool("origin_formula", {"worksheet": fx.get("worksheet"), "col": 2,
+                                     "formula": "Col(1)*2"})
+    check("re-setting the same formula is not a false alarm",
+          f2.get("proof_level") == "verified", (f2.get("proof_level"), f2.get("warnings")))
+    check("the previous formula is read back, not assumed empty",
+          f2.get("previous_formula") == "Col(1)*2", f2.get("previous_formula"))
 
     closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
     check("close_pages accepts the sheet name the other tools hand out",

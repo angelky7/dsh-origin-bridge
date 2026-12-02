@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <sub>28 个工具 · <b>920 项随包检查全部实测通过</b> · 数据不出本机 · 支持工作站 <code>.txt</code> / <code>.bin</code></sub>
+  <sub>28 个工具 · <b>972 项随包检查全部实测通过</b> · 数据不出本机 · 支持工作站 <code>.txt</code> / <code>.bin</code></sub>
 </p>
 
 <p align="center">
   <a href="#安装"><img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20Origin%202021%2B-blue"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-920%2F920%20passing-brightgreen">
+  <img alt="tests" src="https://img.shields.io/badge/tests-972%2F972%20passing-brightgreen">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-lightgrey">
   <a href="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml"><img alt="offline checks" src="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml/badge.svg"></a>
 </p>
@@ -41,7 +41,7 @@
 2. **不谎报成功。** 写操作要么读回证据，要么明确失败/降级；`unknown` 就说 `unknown`，绝不把"请求发出去了"当成"事情做成了"。
 3. **生命周期 fail-closed。** 会话锁、实例归属、退出、超时：拿不准就拒绝或如实报告，不猜、不静默重试写操作、不杀归属不明的进程。
 4. **不碰用户的东西。** 有窗口的 Origin 永远不动；只读文件不覆盖；测试数据与提示词不上传、不进包。
-5. **数字可复跑。** README 里的覆盖数字由 `check_claims.py` 对账；随包附 **920 项**离线/边界检查，任何人都能复跑。
+5. **数字可复跑。** README 里的覆盖数字由 `check_claims.py` 对账；随包附 **972 项**离线/边界检查，任何人都能复跑。
 
 **明确的非目标**：工具数量竞赛、云端渲染、改写 Origin 本身。单 COM worker 是当前的有意选择——除非实测证明它隔离不了，否则不引入多 worker 的复杂度。
 
@@ -58,7 +58,7 @@
 - **数据不出本机。** 没有 API key、没有云端组件，dsh 拉起一个本地 Python 进程，通过 OriginLab 官方的 [`originpro`](https://pypi.org/project/originpro/) 驱动你机器上的 Origin。
 - **每一步都有证据。** Origin 的 X-Function 普遍"返回成功但什么都没发生"。这里画图后读回轴范围与数据跨度比对，导出后校验文件存在/体积/文件头魔数，样式逐项读回——读不回的进 `failed` 列表，不会假装成功。
 - **不是 74 个工具，是 28 个。** 每个都有实测用途，工具描述里写着实测限制，模型不会踩坑。
-- **920 项随包检查，不是自称。** 九个离线套件（asciiio 150、binio 26、lifecycle 142、paths 62、json 63、readfile 12、labtalk 33、evidence 100、sheet 75）加三个真机套件（smoke 133、edge 64、fidelity 60）**随包发布，你可以直接复跑**，本文里每一个数字都由 `check_claims.py` 重新跑一遍再对账。这一版的数字全部来自实际运行：离线 663 项在**没有 Origin** 的解释器上跑，smoke 与 edge 在装好的 OriginPro 2024 + originpro 1.1.15 上跑（**133/133、64/64、60/60**，其中 edge 里"随包启动器能拉起 server"这一条在 0.4.19 的机器上是红的）。另有开发侧资产一套 **1139 例全链路题库**（`cases/` + `run_cases.py`，含提示词与模拟数据，不随包分发）——它最后一次全绿是 0.4.19 那一轮；**本版没有复跑它**，因为它在仓库之外，本版所有新增回归都落在上面那两个随包套件里。originpro 的十几个文档陷阱全部记录在案并绕开。
+- **972 项随包检查，不是自称。** 九个离线套件（asciiio 150、binio 26、lifecycle 143、paths 62、json 63、readfile 12、labtalk 33、evidence 132、sheet 75）加三个真机套件（smoke 133、edge 83、fidelity 60）**随包发布，你可以直接复跑**，本文里每一个数字都由 `check_claims.py` 重新跑一遍再对账。这一版的数字全部来自实际运行：离线 696 项在**没有 Origin** 的解释器上跑，smoke 与 edge 在装好的 OriginPro 2024 + originpro 1.1.15 上跑（**133/133、83/83、60/60**，其中 edge 里"随包启动器能拉起 server"这一条在 0.4.19 的机器上是红的）。另有开发侧资产一套 **1139 例全链路题库**（`cases/` + `run_cases.py`，含提示词与模拟数据，不随包分发）——它最后一次全绿是 0.4.19 那一轮；**本版没有复跑它**，因为它在仓库之外，本版所有新增回归都落在上面那两个随包套件里。originpro 的十几个文档陷阱全部记录在案并绕开。
 
 ## 它能做什么
 
@@ -160,12 +160,12 @@ pip install -r requirements.txt      # 国内网络慢就加 -i https://pypi.tun
 
 ```powershell
 .\.venv\Scripts\python.exe smoke_test.py              # 133 项，看到 ALL GOOD 才算过
-.\.venv\Scripts\python.exe edge_checks.py             # 64 项边界
+.\.venv\Scripts\python.exe edge_checks.py             # 83 项边界
 .\.venv\Scripts\python.exe fidelity_check.py           # 60 项，数值保真：源文件 → 工作表 → CSV 全程逐值比对
 .\.venv\Scripts\python.exe test_asciiio.py            # 150 项，不需要 Origin
 .\.venv\Scripts\python.exe test_binio.py              # 26 项，不需要 Origin；有真实 .bin 时会跟厂商 .txt 逐点对账
-.\.venv\Scripts\python.exe test_lifecycle.py          # 142 项，不需要 Origin：实例分类/归属回收/掉线重连/超时取消/退出核实/会话锁的安全边界
-.\.venv\Scripts\python.exe test_evidence.py           # 100 项，不需要 Origin：读回证据（旧文件不算证据）/改名候选的新鲜度/close_pages 空名单/探测失败时不认领实例
+.\.venv\Scripts\python.exe test_lifecycle.py          # 143 项，不需要 Origin：实例分类/归属回收/掉线重连/超时取消/退出核实/会话锁的安全边界
+.\.venv\Scripts\python.exe test_evidence.py           # 132 项，不需要 Origin：读回证据（旧文件不算证据）/改名候选的新鲜度/close_pages 空名单/探测失败时不认领实例
 .\.venv\Scripts\python.exe test_paths.py              # 62 项，不需要 Origin：导出/保存目标路径的规范化与拒绝
 .\.venv\Scripts\python.exe test_json_safety.py        # 63 项，不需要 Origin：返回值必须是严格 JSON，工具载荷自己的 JSON 也要严格
 .\.venv\Scripts\python.exe test_readfile.py        # 12 项，不需要 Origin：read_file 的 sample 与二进制表格拒绝
@@ -178,7 +178,7 @@ pip install -r requirements.txt      # 国内网络慢就加 -i https://pypi.tun
 >
 > 想让**官方 MCP SDK**（而不是这里的裸 JSON-RPC 客户端）验证一遍：`pip install "mcp>=1.0"` 再 `python client_check.py`。它不在 requirements 里是有意的（桥本身不依赖 SDK）；没装时会给出可读的安装提示而不是 traceback。
 
-上面这 920 项随包发布，你可以自己复跑。那 **1139 例全链路题库是开发侧资产**（`cases/` + `run_cases.py`），跑的是真实 stdio 服务器 + 本机 Origin，用它的提示词和你的原始数据都不适合公开，所以没有进仓库、也没有进 npm 包；它的最后一次全绿是 0.4.19 那轮，此后没有再复跑过它（不在本仓库里）。这一版的所有数字都是上面那两组套件的实际运行结果。
+上面这 972 项随包发布，你可以自己复跑。那 **1139 例全链路题库是开发侧资产**（`cases/` + `run_cases.py`），跑的是真实 stdio 服务器 + 本机 Origin，用它的提示词和你的原始数据都不适合公开，所以没有进仓库、也没有进 npm 包；它的最后一次全绿是 0.4.19 那轮，此后没有再复跑过它（不在本仓库里）。这一版的所有数字都是上面那两组套件的实际运行结果。
 
 ### 不是 dsh，是别的 MCP 客户端
 
@@ -230,7 +230,7 @@ powershell -ExecutionPolicy Bypass -File .\install_dsh.ps1 -Profile desktop
 | `origin_status` | 连接检查、Origin 版本、已开页面。**动手前先调它** |
 | `origin_read_file` | 只解析文件不碰 Origin：编码、分隔符、表头行、每列长名/单位/有效行数、**前 3 个原始值（`sample`，缺值为 null，用来抽查没串列）**；`.xls/.xlsx/.wks` 明确拒绝并让你改用 `origin_import`；`.bin` 走另一条路线给出技术/点数/方法参数/轴来源 |
 | `origin_import` | 导入 `.dat/.csv/.txt/.tsv/.xls/.xlsx/.wks` 和工作站二进制 `.bin`，返回 `ws-N` 句柄和列清单。多工作表的 Excel 用 `sheet="名字"` 选（Origin 只认名字，数字序号会得到 0 行；给错名字报 `sheet_not_found` 并列出实际的工作表）。前导零编号列按文本导入保住 `007` |
-| `origin_read_sheet` | **import 的反向**：把工作表里的数据读回来——长名/单位/显示格式/列类型（numeric、text、mixed、empty、**code**）/有效行数，加前 `rows` 行（1–200）的值（缺值为 null）；给 `path` 就把整张表写成 csv/tsv/txt 并**回读核对**（表头、行数、每行格数、抽查格子），返回字节数与 sha256。`worksheet` 也接受**名字**：`Book1` / `Sheet1` / `Book1/Sheet1` / `[Book1]Sheet1`，所以 `origin_open` 打开的工程里的数据现在读得出来 |
+| `origin_read_sheet` | **import 的反向**：把工作表里的数据读回来——长名/单位/显示格式/列类型（numeric、text、mixed、empty、**code**）/有效行数，加前 `rows` 行（1–200）的值（缺值为 null）；给 `path` 就把整张表写成 csv/tsv/txt 并**回读核对**（表头、行数、每行格数、抽查格子），返回字节数与 sha256。`dates="iso"` 时把日期列的序列号换算成 ISO 文本（只对 D 标签是日期格式的列、原始值留在 `sample_raw`）。`worksheet` 也接受**名字**：`Book1` / `Sheet1` / `Book1/Sheet1` / `[Book1]Sheet1`，所以 `origin_open` 打开的工程里的数据现在读得出来 |
 | `origin_write` | 内联数据建表：窄表 `columns={列名:[值…]}`，宽表 `headers`+`rows`（一次写完） |
 | `origin_formula` | 给列设计算公式（Fx）做派生列：设完公式**重算一次**再读回行数与首末值（`recalculated`），并给 `previous_formula`。实测边界：Origin 不会在源列被外部修改后自动重算，之后要自己 `origin_labtalk("run -p au;")` |
 | `origin_plot` | 单条或**多条**曲线；`template` 走 Origin 自带图模；`graph`+`layer` 往指定层画 |
@@ -347,6 +347,9 @@ Origin Bridge 的做法：
 | `WSheet.get_formula` 不存在 | originpro 的 `Worksheet` **没有** `get_formula`（`hasattr` 为 False），读旧公式只能走 `ws._find_col(i).GetStrProp('formula')`；以前 `prev_formula` 恒空，重设同一公式会被误报"数值没变，Origin 可能没执行" | 用 `GetStrProp` 读回，并在返回里给 `previous_formula`；同公式同值只提示"属正常"，不进 `unverified` |
 | `col(2).recalc = N` | `lt_exec` 返回 False、`col(2).recalc` 读回 0 —— 这条属性设不动；而源列改了之后 Fx 列**不会**自动重算 | 重算用 `run -p au`（返回 True 且值真的更新）。`origin_formula` 设完公式就重算一次，`recalculated` 字段说明做了没有 |
 | `from_file(sel=…)` 只认工作表名 | `sel="Second"` 有效，`sel="2"` / `"Second!"` / `"Second!A1:B3"` 都是 0 行（2026-12-02 实测） | `origin_import(sheet="Second")`；给错名字报 `sheet_not_found` 并列出实际的工作表 |
+| 文本格式的魔数 | `IMAGE_MAGIC` 里 svg 只查首字节 `<`、pdf 只查 `%PDF`——而 `<` 也正好是 `<!DOCTYPE html>` 的开头，一个失败导出的 HTML 错误页放在 `.svg` 路径上就能通过校验（2026-12-02 实测） | svg 还要求前 1KB 出现 `<svg`，pdf 要求 `%PDF-`；其余格式按文件头判定。校验失败报 `export_suspect` |
+| Origin 的日期序列号 | 是"自 **1899-12-30** 起的天数"（所以 `45292 = 2024-01-01`，与 Excel 一致）。Excel 把序列号 1 显示成 1900-01-01，是因为它算了一个不存在的 1900 闰日；换算 <61 的序列号会差一天 | `origin_read_sheet(dates="iso")` 只在列的 D 标签是日期格式时换算，并且**拒绝** <61 的序列号（报"太早，不换算"），不做平移 |
+| `origin_view` 的 width 回退 | 带尺寸的 `save_fig` 失败时会回退到不带尺寸的那次调用，返回的图就变成页面自有尺寸——旧代码不比对、也没有 `width` 字段，900 px 的"预览"可能是 3216 px | 返回 `width` / `width_applied`；没生效（回退或尺寸差 >2%）时进 `warnings` 并写明实际尺寸 |
 
 ## 已知边界
 
@@ -404,7 +407,11 @@ Origin Bridge 的做法：
 | 导入的 `007` 变成 `7` | 0.4.23 起，整列都是前导零编码时按**文本列**导入（保留 `007`）；只有部分带前导零时仍是数字，并在 `warnings` 里说明前导零会丢 |
 | `style` 报 `failed` 且带 `wanted` | 那就是读回值和你请求的不一样（Origin 钳位、色名不支持、对数轴吞负半轴等）。按 `wanted` 和 `readback` 决定下一步，别把它当成"已经生效" |
 | `origin_read_sheet` 里 `kind: code` | 那是前导零编号列，按文本导入。要画它得先编码成数字（`origin_formula`） |
+| 导出的日期列是一串七位数（45292 这种） | 那是 Origin 的日期序列号（自 1899-12-30 起的天数）。要 ISO 文本就传 `dates="iso"`：只对 D 标签是日期格式的列生效，返回里给 `dates_converted` 说明换算过哪几列，原始值仍在 `sample_raw` |
+| `origin_view` 的 `width_applied: false` | 带尺寸的导出失败了，Origin 回退到页面自有尺寸。图能看，但尺寸不是你要求的——`warnings` 里写了实际尺寸 |
 | `fit_no_data` | 拟合的两列里有效数值少于 2 个（文本列、空列、单点）。以前会返回一个全是 null 的"成功"拟合 |
+| `export_suspect` / `save_suspect` | 导出的文件不是它声称的格式：可能是被截断（网络盘、杀软、磁盘满）或被替换成了错误页。校验不只看文件头，还看结构（PNG 的 IEND、PDF 的 `%%EOF`、JPG 的 `FFD9`、EMF 头部 nBytes 与文件大小一致、SVG 根节点真的是 `<svg>`、opju 的 `CPYUA` 签名） |
+| `legacy_format` | Origin 2024 写不出老格式 `.opj`（实测 `op.save` 返回 False 且不落盘）。改存 `.opju`；老的 `.opj` 仍然能 `origin_open` 打开 |
 | `sheet_not_found` | `origin_import(sheet=…)` 给的工作表名在文件里不存在（Origin 的 `sel=` 只认名字，数字序号会导进来 0 行）。报错里列出实际的工作表名 |
 | 拟合返回 `converged: false` | Origin 的 `fitstatus` 为负或迭代次数撞到上限：参数只是迭代过程中的值，`proof_level` 会是 `unverified`。换初值 / 固定一个参数 / 换函数 |
 | `origin_fit` 的 `constraints` | 0.4.24 起统一成 `{param, action, ok, readback, why}`：`action` 是 `start` / `fix` / `bounds`，`ok:false` 会带 `why`。以前三种形状（`fix_slope`/`fix_intercept`/`param+ok`）混着来，没法统一判失败 |
@@ -425,7 +432,7 @@ dsh-origin-bridge/
 ├── icon.svg             # 卡片图标（scripts/make_icon.py 生成）
 ├── locale/*.json        # dsh 卡片显示名与描述
 ├── scripts/make_preview.py # 重新生成 docs/preview.png（关掉图例后才导出）
-└── test_*.py / smoke_test.py / edge_checks.py / fidelity_check.py   # 920 项离线与真机检查（随包发布）
+└── test_*.py / smoke_test.py / edge_checks.py / fidelity_check.py   # 972 项离线与真机检查（随包发布）
     （check_claims.py 重测各套件并核对两份 README 的覆盖数字，CI 也跑）
 ```
 

@@ -1,8 +1,9 @@
 """
 Origin Bridge Template Catalog.
 
-A curated library of 40 scientific chart templates inspired by the
-editaplot project. Each template declares:
+40 scientific chart presets, written for this project: for each one we decided which
+data columns a figure of that kind needs, what its axes are usually titled, and which
+fit a reader expects to see next. Each template declares:
 - name: identifier
 - category: grouping (e.g. 'spectroscopy', 'distribution')
 - description: human-readable

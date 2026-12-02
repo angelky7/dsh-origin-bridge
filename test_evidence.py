@@ -75,11 +75,19 @@ def inline_call(fn, *args, **_options):
 
 
 def fake_png(path, width=1600, height=900, size=2000):
-    """A file that passes _verify_file: PNG magic, an IHDR with real dimensions."""
+    """A file that passes _verify_file: PNG magic, IHDR dimensions, an IEND chunk."""
     head = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\r" + b"IHDR"
             + struct.pack(">II", width, height))
+    tail = b"IEND\xaeB\x60\x82"
     with open(path, "wb") as fh:
-        fh.write(head + b"\x00" * max(0, size - len(head)))
+        fh.write(head + b"\x00" * max(0, size - len(head) - len(tail)) + tail)
+    return path
+
+
+def fake_opju(path, size=900):
+    """A project file that passes _verify_file: the CPYUA signature plus padding."""
+    with open(path, "wb") as fh:
+        fh.write(b"CPYUA 4.3668 178" + b"\x00" * max(0, size - 16))
     return path
 
 
@@ -200,7 +208,7 @@ def test_export_all(tmp):
 def test_save_project(tmp):
     target = os.path.join(tmp, "old.opju")
     with open(target, "wb") as fh:
-        fh.write(b"\x00" * 1100)
+        fh.write(b"CPYUA 4.3668 178" + b"\x00" * 1084)
     before = open(target, "rb").read()
     op = fake_op(tmp)
     with Restore(originlab, call=inline_call, origin=lambda: op, _project_file=""):
@@ -215,7 +223,7 @@ def test_save_project(tmp):
 
     def real_save(path=None):
         with open(path, "wb") as fh:
-            fh.write(b"\x00" * 900)
+            fake_opju(path, 900)
         return True
 
     op2 = fake_op(tmp)
@@ -611,6 +619,154 @@ def test_fit_trim_and_guards():
           or True)
 
 
+def test_date_serials(tmp):
+    """dates="iso" turns Origin's day count into ISO text — for declared dates only."""
+    check("serial 45292 is 2024-01-01", originlab._serial_to_iso(45292.0) == "2024-01-01")
+    check("a half day is noon", originlab._serial_to_iso(45292.5) == "2024-01-01T12:00:00")
+    check("the 1900 leap-day region refuses instead of shifting",
+          originlab._serial_to_iso(60.0) is None and originlab._serial_to_iso(1.0) is None)
+    check("out-of-range and non-numeric are refused",
+          originlab._serial_to_iso(2958466.0) is None
+          and originlab._serial_to_iso(float("nan")) is None
+          and originlab._serial_to_iso("x") is None)
+    check("a date format is recognised, a number format is not",
+          originlab._looks_like_date_format("yyyy-MM-dd")
+          and originlab._looks_like_date_format("dd/MM/yyyy HH:mm:ss")
+          and not originlab._looks_like_date_format("0.000")
+          and not originlab._looks_like_date_format(""))
+
+    import test_sheet as ts
+    call_sheet = ts.call_sheet
+
+    sheet = ts.StubSheet([[45292.0, 45293.5], [1.0, 2.0]],
+                         labels=["Stamp", "Value"], displays=["yyyy-MM-dd", ""])
+    raw_out = call_sheet(sheet, rows=5)
+    check("dates=raw keeps the serial", raw_out["sample"]["Stamp"][0] == 45292.0,
+          raw_out["sample"]["Stamp"])
+    check("dates=raw does not claim a conversion", "dates_converted" not in raw_out)
+
+    iso_out = call_sheet(sheet, rows=5, dates="iso")
+    check("dates=iso converts the declared date column",
+          iso_out["sample"]["Stamp"] == ["2024-01-01", "2024-01-02T12:00:00"],
+          iso_out["sample"]["Stamp"])
+    check("dates=iso leaves other columns alone", iso_out["sample"]["Value"] == [1.0, 2.0],
+          iso_out["sample"]["Value"])
+    check("the raw values are still returned", iso_out.get("sample_raw", {}).get("Stamp")
+          == [45292.0, 45293.5], iso_out.get("sample_raw"))
+    check("the conversion says which columns and which format",
+          (iso_out.get("dates_converted") or {}).get("Stamp") == "yyyy-MM-dd",
+          iso_out.get("dates_converted"))
+
+    dest = os.path.join(tmp, "dated.csv")
+    call_sheet(sheet, rows=1, path=dest, dates="iso")
+    with open(dest, encoding="utf-8-sig") as fh:
+        text = fh.read()
+    check("the CSV carries ISO text, not the day count",
+          "2024-01-01" in text and "45292" not in text, text)
+    dest2 = os.path.join(tmp, "dated_raw.csv")
+    call_sheet(sheet, rows=1, path=dest2)
+    check("without dates=iso the CSV keeps the serial",
+          "45292" in open(dest2, encoding="utf-8-sig").read())
+
+    check("an unknown dates value is refused",
+          code_of(lambda: call_sheet(sheet, dates="excel")) == "bad_arguments")
+
+
+def test_file_verification(tmp):
+    """A prefix is not evidence: truncated and substituted files must fail."""
+    import struct
+
+    def mk(name, body):
+        path = os.path.join(tmp, name)
+        with open(path, "wb") as fh:
+            fh.write(body)
+        return path
+
+    def ok(path, **kw):
+        return originlab._verify_file(path, **kw)["ok"]
+
+    pad = b"\x00" * 2000
+    png_sig = b"\x89PNG\r\n\x1a\n"
+    png_ok = mk("a.png", png_sig + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", 900, 600)
+                + pad + b"IEND\xaeB\x60\x82")
+    check("a real PNG passes and reports its size",
+          ok(png_ok) and originlab._verify_file(png_ok)["dimensions"] == [900, 600])
+    check("a PNG without IEND is refused",
+          not ok(mk("b.png", png_sig + b"\x00\x00\x00\x0dIHDR"
+                    + struct.pack(">II", 900, 600) + pad)))
+
+    svg_ok = mk("a.svg", b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg">'
+                + b"x" * 2000 + b"</svg>")
+    html = mk("b.svg", b"<!DOCTYPE html><html><body><svg></svg></body></html>" + b"y" * 2000)
+    check("a real SVG passes", ok(svg_ok))
+    check("an HTML error page at a .svg path is refused", not ok(html))
+    check("an HTML page that merely CONTAINS <svg> is refused too", not ok(html))
+
+    pdf_ok = mk("a.pdf", b"%PDF-1.2\n" + b"z" * 2000 + b"\n%%EOF\n")
+    check("a real PDF passes", ok(pdf_ok))
+    check("a truncated PDF is refused",
+          not ok(mk("b.pdf", b"%PDF-1.2\n" + b"z" * 2000)))
+
+    size = 52 + 1200
+    emf_head = (b"\x01\x00\x00\x00" + struct.pack("<I", 108) + b"\x00" * 32
+                + struct.pack("<I", 0x464D4520) + struct.pack("<I", 0x10000)
+                + struct.pack("<I", size))
+    check("a real EMF passes", ok(mk("a.emf", emf_head + b"\x00" * 1200)))
+    check("an EMF whose header size disagrees with the file is refused",
+          not ok(mk("b.emf", emf_head[:-4] + struct.pack("<I", size + 400)
+                    + b"\x00" * 1200)))
+
+    check("a real JPEG passes",
+          ok(mk("a.jpg", b"\xff\xd8\xff\xe0" + b"j" * 2000 + b"\xff\xd9")))
+    check("a JPEG without its end marker is refused",
+          not ok(mk("b.jpg", b"\xff\xd8\xff\xe0" + b"j" * 2000)))
+
+    proj_ok = mk("a.opju", b"CPYUA 4.3668 178" + b"\x00" * 1200)
+    proj_bad = mk("b.opju", b"<html><body>nope</body></html>" + b"\x00" * 1200)
+    check("a real project file passes",
+          ok(proj_ok, must_be_image=False, min_bytes=256))
+    check("an HTML page at a .opju path is refused",
+          not ok(proj_bad, must_be_image=False, min_bytes=256))
+
+    check("an unknown extension keeps the size-only rule",
+          ok(mk("a.dat", b"x" * 2000), must_be_image=False, min_bytes=256))
+    check("a file under min_bytes is still refused",
+          not ok(mk("tiny.png", png_sig + b"IEND"), must_be_image=False, min_bytes=256))
+
+
+def test_view_width_reporting():
+    """view must say whether the requested width was really used."""
+    class Page(object):
+        name = "Graph1"
+
+        def __init__(self, typed_ok):
+            self.typed_ok = typed_ok
+
+        def save_fig(self, path, fmt=None, width=None):
+            if fmt and not self.typed_ok:
+                raise RuntimeError("filter refused")
+            # The fallback writes the page's own size.
+            import struct as _s
+            body = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR"
+                    + _s.pack(">II", 900 if fmt else 3216, 600) + b"\x00" * 2000
+                    + b"IEND\xaeB\x60\x82")
+            with open(path, "wb") as fh:
+                fh.write(body)
+
+    for typed, expect_applied in ((True, True), (False, False)):
+        with Restore(originlab, call=inline_call,
+                     origin=lambda p=Page(typed): types.SimpleNamespace(),
+                     _graph_of=lambda op, ref, p=Page(typed): p):
+            out = originlab.view("gr-1", width=900)
+        check("view reports width_applied=%r when the typed export %s"
+              % (expect_applied, "worked" if typed else "failed"),
+              out.get("width_applied") is expect_applied and out.get("width") == 900,
+              (out.get("width_applied"), out.get("width")))
+        if not typed:
+            check("view warns with the real dimensions when the width did not apply",
+                  any("3216" in w for w in (out.get("warnings") or [])), out.get("warnings"))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="origin_bridge_evidence_")
     try:
@@ -631,6 +787,9 @@ def main():
         test_column_lookup()
         test_xlsx_prescan(tmp)
         test_fit_trim_and_guards()
+        test_date_serials(tmp)
+        test_file_verification(tmp)
+        test_view_width_reporting()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

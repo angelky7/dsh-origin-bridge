@@ -174,13 +174,17 @@ TOOLS = [
                              "enum": _DATA_ENCODINGS,
                              "default": "utf-8-sig",
                              "description": "默认带 BOM 的 UTF-8，中文 Windows 上 Excel 双击打开不乱码"},
+                "dates": {"type": "string", "enum": ["raw", "iso"], "default": "raw",
+                          "description": "raw=导出 Origin 原始数值（日期/时间是序列号，45292=2024-01-01）；"
+                                         "iso=只对 D 标签是日期格式的列把序列号换算成 ISO 文本"},
             },
             "required": ["worksheet"],
         },
         "run": lambda a: originlab.read_sheet(a["worksheet"], a.get("rows", 20),
                                               a.get("columns") or [], a.get("path", ""),
                                               a.get("fmt", "csv"),
-                                              a.get("encoding", "utf-8-sig")),
+                                              a.get("encoding", "utf-8-sig"),
+                                              a.get("dates", "raw")),
     },
     {
         "name": "origin_style",

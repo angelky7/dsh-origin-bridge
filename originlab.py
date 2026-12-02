@@ -12,6 +12,7 @@ forth is the most common source of silent failures.
 
 import atexit
 import csv
+import datetime
 import gc
 import hashlib
 import json
@@ -1212,7 +1213,7 @@ _names = {}
 # the project. Counting pages we create costs nothing (no extra COM call), so we can
 # tell the caller before it becomes painful.
 _page_growth = [0]
-_GROWTH_HINT_EVERY = 50
+_GROWTH_HINT_EVERY = 25
 
 
 def _growth_warning(created=True):
@@ -1409,17 +1410,65 @@ def _sheet_info(ws):
     }
 
 
+def _check_svg(path):
+    """Is this really an SVG document? A 1-byte < magic is not evidence.
+
+    `<!DOCTYPE html>` also starts with `<`, so an HTML error page (or a captive-portal
+    login page) written to a .svg path used to be verified as an image — measured
+    2026-12-02. Parsing the document and requiring the ROOT to be <svg> also rejects the
+    subtler case of an HTML page that embeds an inline <svg> icon.
+    """
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.parse(path).getroot()
+    except Exception:                   # not XML at all, or truncated mid-document
+        return False
+    return str(getattr(root, "tag", "")).split("}")[-1].lower() == "svg"
+
+
 def _verify_file(path, must_be_image=True, min_bytes=1024):
+    """Size + magic + STRUCTURE. `ok` means "this really is the format the name claims".
+
+    A prefix is not enough: measured 2026-12-02, a truncated PDF (half its bytes), a
+    truncated EMF, an HTML 502 page at a .svg path and a 1 KB HTML page at a .opju path
+    all passed the old size+magic test and were delivered as verified. Each format now
+    gets one structural fact that a truncated or substituted file cannot fake:
+      png  IEND chunk in the tail            tif  a plausible IFD offset
+      jpg  the FFD9 end-of-image marker      pdf  %%EOF in the tail
+      svg  the document's root element is <svg>
+      emf  the header's nBytes equals the file size
+      opju the CPYUA signature
+    """
     size = os.path.getsize(path)
     ext = os.path.splitext(path)[1].lower()
     with open(path, "rb") as fh:
-        head = fh.read(24)
+        head = fh.read(1024)
+        tail = b""
+        if size > 1024:
+            fh.seek(max(0, size - 2048))
+            tail = fh.read()
     magic = IMAGE_MAGIC.get(ext) if must_be_image else None
     ok = size > min_bytes and (magic is None or head.startswith(magic))
+    if ok:
+        if ext == ".svg":
+            ok = _check_svg(path)
+        elif ext == ".pdf":
+            ok = b"%%EOF" in tail
+        elif ext == ".emf":
+            ok = size >= 52 and struct.unpack_from("<I", head, 48)[0] == size
+        elif ext in (".tif", ".tiff"):
+            ok = size >= 8 and 8 <= struct.unpack_from("<I", head, 4)[0] < size
+        elif ext in (".jpg", ".jpeg"):
+            ok = tail.endswith(b"\xff\xd9")
+        elif ext == ".png":
+            ok = b"IEND" in tail
+        elif ext in (".opju", ".opj"):
+            ok = head.startswith(b"CPYUA")
     dims = None
     if ext == ".png" and head[12:16] == b"IHDR":
         dims = list(struct.unpack(">II", head[16:24]))
-    return {"ok": ok, "path": path, "bytes": size, "dimensions": dims, "head": head[:8].hex()}
+    return {"ok": ok, "path": path, "bytes": size, "dimensions": dims,
+            "head": head[:8].hex()}
 
 
 # Measured 2026-10-12 against the live bridge: Origin's export filter treats '#'
@@ -2083,6 +2132,45 @@ _DATA_ENCODINGS = ("utf-8-sig", "utf-8", "gbk", "utf-16")
 _SHEET_SAMPLE_MAX = 200
 
 
+# Origin uses the Excel-style 1900 date system: the serial is the number of days since
+# 1899-12-30, which is why 45292.0 is 2024-01-01 (the same number Excel shows for that
+# day). Excel renders serial 1 as 1900-01-01 because it counts a leap day that never
+# existed (1900 is not a leap year); the same convention makes every serial below 61
+# one day off in the other direction here, so those are reported as "too early to
+# convert" instead of being silently shifted.
+_ORIGIN_DATE_EPOCH = datetime.datetime(1899, 12, 30)
+_ORIGIN_PHANTOM_LIMIT = 61        # serials below this sit in the 1900 leap-day region
+_DATE_FMT_HINT = re.compile(r"(yy.*(mm|dd)|(mm|dd).*yy)", re.IGNORECASE)
+
+
+def _looks_like_date_format(text):
+    """True when a column's D label describes a date/time (needs year AND month/day)."""
+    return bool(_DATE_FMT_HINT.search(str(text or "")))
+
+
+def _serial_to_iso(value):
+    """Origin date serial -> ISO 8601 text, or None when it is not a usable serial.
+
+    Only called for columns whose display format says "date"; the value itself never
+    claims to be one. A serial is a day count, so the fraction is the time of day —
+    it is rounded to the millisecond, not to the nearest day, because a real timestamp
+    at 23:59:59.9 is not tomorrow.
+    """
+    try:
+        days = float(value)
+    except (TypeError, ValueError):
+        return None
+    if days != days or days < _ORIGIN_PHANTOM_LIMIT or days > 2958465:
+        return None
+    try:
+        moment = _ORIGIN_DATE_EPOCH + datetime.timedelta(seconds=round(days * 86400, 3))
+    except (OverflowError, ValueError):
+        return None
+    if (moment.hour, moment.minute, moment.second) == (0, 0, 0):
+        return moment.strftime("%Y-%m-%d")
+    return moment.strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _cell_text(value):
     """One Origin value -> the text a data cell should carry.
 
@@ -2199,7 +2287,8 @@ def _check_data_file(target, encoding, delim, header, expected_rows, checkpoints
     return count, problems
 
 
-def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="utf-8-sig"):
+def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="utf-8-sig",
+               dates="raw"):
     """Read a worksheet back: values inline, plus a data file on disk if asked.
 
     The read side of import. `rows` bounds how many values come back inline (a whole
@@ -2243,6 +2332,11 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
     if want > _SHEET_SAMPLE_MAX:
         raise OriginError("bad_arguments", "rows 上限 %d，收到 %d" % (_SHEET_SAMPLE_MAX, want),
                           ["要看全部数据就传 path 导出成文件，别把整张表塞进对话框"])
+    dates = str(dates or "raw").lower().strip()
+    if dates not in ("raw", "iso"):
+        raise OriginError("bad_arguments", "dates 只支持 raw / iso，收到 %r" % (dates,),
+                          ["raw = 导出 Origin 的原始数值（日期是序列号）",
+                           "iso = 把日期列的序列号换算成 ISO 文本（只对 D 标签是日期格式的列生效）"])
 
     def run():
         nonlocal ws
@@ -2313,9 +2407,38 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
                 warnings.append("第 %d 列 %r 一行有效值都没有（空列照样导出，只有表头）"
                                 % (idxs[k] + 1, headers[k]))
 
+        # dates="iso": the columns whose D label says "date" are written as ISO text
+        # instead of Origin's day count. The decision comes from the declared format,
+        # never from guessing at the numbers, and the raw values are still returned so
+        # nothing is hidden.
+        date_cols = [k for k, d in enumerate(display) if _looks_like_date_format(d)]
+        iso_cols = set(date_cols) if dates == "iso" else set()
+
+        def text_of(k, value):
+            if k in iso_cols:
+                iso = _serial_to_iso(value)
+                if iso is not None:
+                    return iso
+            return _cell_text(value)
+
+        if iso_cols:
+            warnings.append("dates=iso：这些列的日期序列号已按 1899-12-30 原点换算成 ISO 文本 "
+                            "（45292.0 -> 2024-01-01）：%s；原始数值仍在 sample_raw 里"
+                            % ", ".join("%s(%s)" % (headers[k], display[k])
+                                        for k in sorted(iso_cols)))
+
         sample = {}
         for k, vals in enumerate(cols_values):
-            sample[headers[k]] = [sanitize(v) for v in vals[:want]]
+            if k in iso_cols:
+                converted = []
+                for v in vals[:want]:
+                    iso = _serial_to_iso(v)
+                    converted.append(iso if iso is not None else sanitize(v))
+                sample[headers[k]] = converted
+            else:
+                sample[headers[k]] = [sanitize(v) for v in vals[:want]]
+        sample_raw = {headers[k]: [sanitize(v) for v in cols_values[k][:want]]
+                      for k in sorted(iso_cols)}
         sample_display = {}
         for k in off:
             vals = cols_values[k]
@@ -2343,6 +2466,10 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
             "sample": sample,
             "sample_rows": min(want, n_rows),
         }
+        if sample_raw:
+            out["sample_raw"] = sample_raw
+        if iso_cols:
+            out["dates_converted"] = {headers[k]: display[k] for k in sorted(iso_cols)}
         if sample_display:
             out["sample_display"] = sample_display
 
@@ -2356,7 +2483,7 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
             for r in sorted({0, n_rows // 2, n_rows - 1}):
                 if 0 <= r < n_rows:
                     for c in sorted({0, len(idxs) - 1}):
-                        checkpoints.append((r, c, _cell_text(cols_values[c][r])
+                        checkpoints.append((r, c, text_of(c, cols_values[c][r])
                                              if r < len(cols_values[c]) else ""))
             written_rows = 0
             try:
@@ -2365,8 +2492,8 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
                     writer.writerow(header_text)
                     for r in range(n_rows):
                         row = []
-                        for vals in cols_values:
-                            row.append(_cell_text(vals[r]) if r < len(vals) else "")
+                        for c, vals in enumerate(cols_values):
+                            row.append(text_of(c, vals[r]) if r < len(vals) else "")
                         writer.writerow(row)
                         written_rows += 1
             except OSError as exc:
@@ -3333,15 +3460,17 @@ def view(graph, width=900):
         # save_fig rejects a type that disagrees with the extension, and its
         # width only applies when a type is given, so try explicit then fall back.
         why = ""
+        typed = False
         try:
             page.save_fig(tmp, "png", width=int(width))
+            typed = os.path.isfile(tmp)
         except Exception as exc:            # noqa: BLE001
             why = str(exc)[:140]
-            if not os.path.isfile(tmp):
-                try:
-                    page.save_fig(tmp)
-                except Exception as exc2:    # noqa: BLE001
-                    why = why + " / " + str(exc2)[:100]
+        if not os.path.isfile(tmp):
+            try:
+                page.save_fig(tmp)
+            except Exception as exc2:        # noqa: BLE001
+                why = (why + " / " if why else "") + str(exc2)[:100]
         if not os.path.isfile(tmp):
             raise OriginError("preview_failed", "预览图没生成：%s%s"
                               % (tmp, ("（Origin 报错：" + why + "）") if why else ""),
@@ -3352,8 +3481,24 @@ def view(graph, width=900):
         with open(tmp, "rb") as fh:
             b64 = base64.b64encode(fh.read()).decode("ascii")
         _safe(lambda: os.remove(tmp))  # previews accumulate in %TEMP% otherwise
-        return {"graph": _safe(lambda: page.name, ""), "mime": "image/png",
-                "image_base64": b64, "bytes": info["bytes"], "dimensions": info["dimensions"]}
+        out = {"graph": _safe(lambda: page.name, ""), "mime": "image/png",
+               "image_base64": b64, "bytes": info["bytes"],
+               "dimensions": info["dimensions"], "width": int(width),
+               "width_applied": typed}
+        dims = info.get("dimensions")
+        if not typed and dims:
+            # The typed call did not produce a file and the plain fallback did, so the
+            # picture is at the page's own size — saying nothing here handed back a
+            # 900-px-wide "preview" that was actually 3216 px, or vice versa.
+            out["width_applied"] = False
+            out["warnings"] = ["width=%d 没有生效：带尺寸的导出失败了%s，回退到不带尺寸，实际是 %dx%d"
+                               % (int(width), ("（" + why + "）") if why else "",
+                                  int(dims[0]), int(dims[1]))]
+        elif dims and abs(int(dims[0]) - int(width)) > max(2, int(width) * 0.02):
+            out["width_applied"] = False
+            out["warnings"] = ["width=%d 没有生效：Origin 实际给了 %dx%d"
+                               % (int(width), int(dims[0]), int(dims[1]))]
+        return out
 
     return call(run)
 
@@ -3945,7 +4090,17 @@ def _save_project(path=""):
                     ["给一个绝对路径，例如 path=\"D:\\\\out\\\\工程.opju\"",
                      "或先 origin_status 看 paths.user 是否有值"])
             target = os.path.join(folder, time.strftime("origin_bridge_%Y%m%d_%H%M%S.opju"))
-        if not target.lower().endswith((".opju", ".opj")):
+        low = target.lower()
+        if low.endswith(".opj"):
+            # Origin 2024 cannot write the old container: measured, op.save("x.opj")
+            # returns False and leaves no file, and the old message blamed directory
+            # permissions — a dead end for the caller.
+            raise OriginError(
+                "legacy_format",
+                "Origin 2024 写不出老格式 .opj（实测 op.save 直接返回 False，不落盘）：%s" % target,
+                ["把路径改成 .opju（Origin 2021+ 的工程格式）",
+                 "老的 .opj 仍然可以 origin_open 打开，只是不能存回去"])
+        if not low.endswith(".opju"):
             target += ".opju"
         _prepare_write(target)
 
@@ -3987,6 +4142,9 @@ def _save_project(path=""):
         pages_now = len(list(_safe(lambda: op.pages(), []) or []))
         _project_file = target
         out = dict(info, editable=True, saved=bool(ok), pages=pages_now,
+                   # The file moved AND its container signature checks out: that is a
+                   # proof, not a claim. `doubt` below downgrades it.
+                   proof_level="verified",
                    note="可在 Origin 里继续编辑的 .opju，不是图片快照")
         if not pages_now:
             # An empty project really is a few hundred bytes: calling that

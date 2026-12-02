@@ -912,15 +912,23 @@ for tool in server.TOOLS:
 print()
 print("page-growth hint（不碰 COM）:")
 originlab._reset_growth()
-early = [originlab._growth_warning() for _ in range(49)]
-check("前 49 个页面不出提示", all(h is None for h in early))
-h50 = originlab._growth_warning()
-check("第 50 个页面给出提示", bool(h50) and "50" in h50, h50)
-check("提示带实测耗时", bool(h50) and "2.8" in h50, h50)
+# The threshold is 25 (measured: 60 pages make a single origin_plot go from 192 ms to
+# 850 ms, so 50 was far too late to be useful).
+early = [originlab._growth_warning() for _ in range(24)]
+check("前 24 个页面不出提示", all(h is None for h in early))
+h25 = originlab._growth_warning()
+check("第 25 个页面给出提示", bool(h25) and "25" in h25, h25)
+check("提示带实测耗时", bool(h25) and "2.8" in h25, h25)
 originlab._reset_growth()
 check("清理后计数归零", originlab._page_growth[0] == 0, originlab._page_growth[0])
 check("非新建不计数", originlab._growth_warning(created=False) is None
       and originlab._page_growth[0] == 0)
+originlab._reset_growth()
+originlab._growth_warning(created=False)          # does not count
+for _ in range(49):                               # counts 1..49
+    originlab._growth_warning()
+h_next = originlab._growth_warning()              # the 50th page
+check("提示每 25 页一次，不是每页都吵", bool(h_next) and "50" in h_next, h_next)
 originlab._reset_growth()
 
 print()

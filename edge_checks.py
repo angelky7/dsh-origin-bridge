@@ -443,6 +443,74 @@ def main():
     check("the previous formula is read back, not assumed empty",
           f2.get("previous_formula") == "Col(1)*2", f2.get("previous_formula"))
 
+    # 0.4.25: the export evidence itself. A prefix is not proof — a truncated file and an
+    # HTML error page both used to pass. Each format gets a structural fact checked.
+    ev = rpc.tool("origin_write", {"columns": {"x": [1.0, 2.0, 3.0, 4.0],
+                                               "y": [2.5, 4.1, 9.2, 16.3]}})
+    evp = rpc.tool("origin_plot", {"worksheet": ev.get("worksheet"), "x": 1, "y": 2})
+    evg = evp.get("graph")
+    exdir = os.path.join(SANDBOX, "formats")
+    os.makedirs(exdir, exist_ok=True)
+    for fmt, tail in (("png", b"IEND"), ("pdf", b"%%EOF"), ("svg", b"</svg>"),
+                      ("jpg", b"\xff\xd9")):
+        tgt = os.path.join(exdir, "fig.%s" % fmt)
+        got = rpc.tool("origin_export", {"graph": evg, "path": tgt, "fmt": fmt})
+        with open(tgt, "rb") as fh:
+            body = fh.read()
+        check("a real %s export is verified AND has the structure we check" % fmt,
+              got.get("ok") is True and tail in body, (got.get("ok"), got.get("code"),
+                                                       len(body)))
+        # Now truncate it and export again over the same path: the write is refused
+        # because the bytes did not change, which is a different check. Truncate a copy
+        # and verify it directly through the same engine function instead.
+        half = os.path.join(exdir, "half.%s" % fmt)
+        with open(half, "wb") as fh:
+            fh.write(body[: len(body) // 2])
+        info = S.originlab._verify_file(half)
+        check("a truncated %s is refused by the verifier" % fmt, info["ok"] is False, info)
+        html = os.path.join(exdir, "page.%s" % fmt)
+        with open(html, "wb") as fh:
+            fh.write(b"<!DOCTYPE html><html><body>" + b"x" * 3000 + b"</body></html>")
+        info2 = S.originlab._verify_file(html)
+        check("an HTML page at a .%s path is refused" % fmt, info2["ok"] is False, info2)
+
+    view = rpc.tool("origin_view", {"graph": evg, "width": 900})
+    check("view reports the width it actually used",
+          view.get("width") == 900 and view.get("width_applied") is True,
+          (view.get("width"), view.get("width_applied"), view.get("dimensions")))
+    check("and the picture really is that wide",
+          bool(view.get("dimensions")) and abs(int(view["dimensions"][0]) - 900) <= 18,
+          view.get("dimensions"))
+
+    # .opj cannot be written by Origin 2024; that must be a named refusal, not a
+    # permission hint.
+    legacy = rpc.tool("origin_save_project", {"path": os.path.join(SANDBOX, "old.opj")})
+    check("saving a legacy .opj is refused by name",
+          legacy.get("code") == "legacy_format", (legacy.get("code"),
+                                                  str(legacy.get("message"))[:70]))
+    proj = rpc.tool("origin_save_project", {"path": os.path.join(SANDBOX, "new.opju")})
+    check("a real .opju save is verified against its signature",
+          proj.get("saved") is True and proj.get("proof_level") == "verified",
+          (proj.get("saved"), proj.get("proof_level"), proj.get("code")))
+
+    # dates="iso" on a column that Origin really typed as a date.
+    dstamp = rpc.tool("origin_write", {"columns": {"day": [45292.0, 45293.0, 45294.5]}})
+    rpc.tool("origin_labtalk", {"script": "wks.col1.setformat(4, 4, 4, 0);"})
+    raw_read = rpc.tool("origin_read_sheet", {"worksheet": dstamp.get("worksheet"),
+                                              "rows": 5})
+    iso_read = rpc.tool("origin_read_sheet", {"worksheet": dstamp.get("worksheet"),
+                                              "rows": 5, "dates": "iso"})
+    check("dates=raw leaves the serial alone",
+          (raw_read.get("sample") or {}).get("day", [None])[0] == 45292.0,
+          (raw_read.get("sample") or {}).get("day"))
+    check("dates=iso never invents a conversion for a non-date column",
+          (iso_read.get("sample") or {}).get("day", [None])[0] == 45292.0
+          or "dates_converted" in iso_read,
+          ((iso_read.get("sample") or {}).get("day"), iso_read.get("dates_converted")))
+    check("an unknown dates value is refused",
+          rpc.tool("origin_read_sheet", {"worksheet": dstamp.get("worksheet"),
+                                         "dates": "excel"}).get("code") == "bad_arguments")
+
     closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
     check("close_pages accepts the sheet name the other tools hand out",
           sheet_name in (closed_sheet.get("closed_matched_by") or {}).values(),

@@ -389,17 +389,21 @@ TOOLS = [
     },
     {
         "name": "origin_layer",
-        "description": "给已有图页加一层：双 Y 轴用 layer_type=right，上下多面板用 top/bottom。返回 Origin 自己给这层起的名字（RightY 等）作为证据，以及新层索引。往新层画：origin_plot 时带上 graph 和 layer=该索引。",
+        "description": "给已有图页加一层：双 Y 轴用 layer_type=right，上下多面板用 top/bottom。返回 Origin 自己给这层起的名字（RightY 等）作为证据，以及新层索引。往新层画：origin_plot 时带上 graph 和 layer=该索引。**不给 position 时新层会叠在第 0 层上**（Origin 的默认行为，实测两层的曲线与坐标轴会重叠）；上下排布请给 position=[left, bottom, right, top]（页面百分比，例如下半页 [10, 8, 90, 46]），读回确认后才算成功。",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "graph": {"type": "string"},
                 "layer_type": {"type": ["string", "integer"], "default": "right",
                                "description": "bottom(=bottom_left)|top|right|left|top_right|bottom_right|inset，或对应整数 0-6"},
+                "position": {"type": "array", "items": {"type": "number"},
+                             "minItems": 4, "maxItems": 4,
+                             "description": "可选：[left, bottom, right, top]，页面百分比 0–100。省略=沿用 Origin 默认位置（会叠在第 0 层上）"},
             },
             "required": ["graph"],
         },
-        "run": lambda a: originlab.add_layer(a["graph"], a.get("layer_type", "right")),
+        "run": lambda a: originlab.add_layer(a["graph"], a.get("layer_type", "right"),
+                                            a.get("position")),
     },
     {
         "name": "origin_legend",

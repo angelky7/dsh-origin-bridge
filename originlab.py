@@ -2723,8 +2723,13 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
         else:
             if plot_type in PLOT_XY_ONLY:
                 # add_plot takes a one-letter kind and has no box / horizontal /
-                # arrow option. Drawing a plain series instead would hand back a
-                # picture that is not the one that was asked for.
+                # arrow option, and there is NO measured way to put one of these into a
+                # chosen layer: `plotxy ... layer:=N` and `dest:=N` return False,
+                # `ogl:=1` and the bare form each build a NEW page, and `layer -i` /
+                # `laycopy` / `page.move` all return True while the target layer stays
+                # empty (all measured 2026-12-03). Refusing is the only honest answer —
+                # drawing a plain series, or a composite with an empty panel, would hand
+                # back a picture that is not the one that was asked for.
                 raise OriginError(
                     "plot_type_needs_single_series",
                     "plot_type=%r 只有单序列 plotxy 路径支持：这条调用会走 add_plot" % plot_type,
@@ -2814,6 +2819,15 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
             span["x_axis_kind"] = "category"
             span["note"] = ("箱线图的 X 轴是分类轴：一列数据画一个箱，箱的位置与 x 的数值无关；"
                             "要按组对比，每组单独画一次，或先把分组编码")
+        if plot_type == "horizontal_bar":
+            # The data is transposed onto the page: the category axis is X and the
+            # values run along Y (measured xlim 0.5..4.5 against ylim 0..225). Say so,
+            # because origin_style(x_title=…, y_title=…) takes PAGE axes, not data ones.
+            span["x_axis_kind"] = "category"
+            span["axis_mapping"] = {"x": "category", "y": "value"}
+            span["note"] = ("横向柱把数据转置了：X 轴是类别、Y 轴才是数值；"
+                            "origin_style 的 x_title/y_title 指的是页面上这两根轴，"
+                            "不是数据的 x/y")
         if drawn < len(yis):
             raise OriginError("plot_incomplete",
                               "要求 %d 条曲线，层里只有 %d 条" % (len(yis), drawn),
@@ -3018,6 +3032,14 @@ def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_sca
         if y_title:
             attempt("y_title", lambda: setattr(lay.axis("y"), "title", y_title),
                     lambda: lay.axis("y").title, y_title)
+        # A box plot leaves Origin's unset-title token on the X axis UNDER the category
+        # name, so the axis shows "response" and "%(?X)" on two lines (measured
+        # 2026-12-03). When the caller did not set an X title, clear the token: the
+        # category name Origin wrote is the useful line, the token is debris.
+        if not x_title:
+            xt_now = _safe(lambda l=lay: str(l.axis("x").title), "")
+            if _title_token(xt_now):
+                _safe(lambda: origin().lt_exec('xb.text$="";'))
         if x_scale:
             want = SCALE_TYPES.get(str(x_scale).lower())
             if want is None:
@@ -3405,12 +3427,101 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
     return call(run)
 
 
-def add_layer(graph, layer_type="right"):
+def _set_layer_rect(op, graph_name, index, rect):
+    """Put layer `index` at `rect` = [left, bottom, right, top] in page percent.
+
+    Five separate statements, each read back. A combined script does not survive
+    (measured 2026-12-03: it read back [10, 90, 8, 46] for a wanted [10, 8, 90, 46]),
+    and `layerN.*` only resolves against the ACTIVE window — with the page inactive the
+    same statements read back as nan/nan/nan/nan.
+    """
+    op.lt_exec("win -a %s;" % graph_name)
+    steps = ("layer%d.unit=1;" % (index + 1),
+             "layer%d.x.from=%g;" % (index + 1, rect[0]),
+             "layer%d.x.to=%g;" % (index + 1, rect[2]),
+             "layer%d.y.from=%g;" % (index + 1, rect[1]),
+             "layer%d.y.to=%g;" % (index + 1, rect[3]))
+    for stmt in steps:
+        _safe(lambda s=stmt: op.lt_exec(s), False)
+    got = [_safe(lambda p=p: op.lt_float(p), None) for p in
+           ("layer%d.x.from" % (index + 1), "layer%d.x.to" % (index + 1),
+            "layer%d.y.from" % (index + 1), "layer%d.y.to" % (index + 1))]
+    want = [rect[0], rect[2], rect[1], rect[3]]      # x.from, x.to, y.from, y.to
+    ok = all(g is not None and abs(g - w) < 0.5 for g, w in zip(got, want))
+    return {"wanted": rect, "readback": got, "ok": bool(ok)}
+
+
+def place_layer(graph, layer=0, position=None):
+    """Move an EXISTING layer to a rectangle on the page.
+
+    Needed because add_layer only positions the layer it just created: a stacked figure
+    also has to squeeze layer 0 into the other half, otherwise both panels draw over
+    each other (measured 2026-12-03 while building the composite screenshot).
+    """
+    if position is None:
+        raise OriginError("bad_arguments", "position 不能为空：给 [left, bottom, right, top]")
+    rect = _rect_of(position)
+
+    def run():
+        op = origin()
+        gr = _graph_of(op, graph)
+        if gr is None:
+            raise OriginError("graph_not_found", "图页句柄无效：%s" % graph)
+        count = _layer_count(gr)
+        idx = int(layer)
+        if idx < 0 or idx >= count:
+            raise OriginError("bad_layer", "图页 %s 只有 %d 层，没有第 %d 层"
+                              % (_safe(lambda: gr.name, "?"), count, idx),
+                              ["origin_inspect 看层数"])
+        res = _set_layer_rect(op, gr.name, idx, rect)
+        if not res["ok"]:
+            raise OriginError("layer_position_failed",
+                              "第 %d 层位置没设成：要 %r，读回 %r"
+                              % (idx, rect, res["readback"]),
+                              ["position 是页面百分比 [left, bottom, right, top]"])
+        return sanitize({"graph": _bind("gr", gr, gr.name), "graph_page": gr.name,
+                         "layer": idx, "position": res,
+                         "proof_level": "verified"})
+
+
+    return call(run)
+
+
+def _rect_of(position):
+    """Validate [left, bottom, right, top] as page percentages."""
+    if isinstance(position, str) or not isinstance(position, (list, tuple)) \
+            or len(position) != 4:
+        raise OriginError(
+            "bad_arguments",
+            "position 要是 [left, bottom, right, top] 四个百分比，收到 %r" % (position,),
+            ['例如下半页：[10, 8, 90, 46]；整页：[10, 8, 90, 90]'])
+    try:
+        rect = [float(v) for v in position]
+    except (TypeError, ValueError):
+        raise OriginError("bad_arguments", "position 的四个值必须是数字：%r" % (position,))
+    if not all(0 <= v <= 100 for v in rect):
+        raise OriginError("bad_arguments", "position 是页面百分比，每项都要在 0–100：%r"
+                          % (position,))
+    if rect[0] >= rect[2] or rect[1] >= rect[3]:
+        raise OriginError("bad_arguments",
+                          "position 要 left<right 且 bottom<top：%r" % (position,),
+                          ['下半页：[10, 8, 90, 46]'])
+    return rect
+
+
+def add_layer(graph, layer_type="right", position=None):
     """Add a layer to an existing graph page (dual-Y, stacked panels).
 
     The layer's own name is the proof: Origin derives it from the position, so a
     right-Y layer reads back as 'RightY'. Filling it is left to origin_plot with
     layer=<index>, which is the only path measured to draw into a chosen layer.
+
+    `position` = [left, bottom, right, top] in PERCENT of the page puts the new layer
+    where the caller wants it. Without it a new layer lands ON TOP of layer 0, which is
+    what a "stacked panel" composite must not do — measured 2026-12-03: add_layer(0)
+    produced a `BottomXLeftY` layer sharing layer 0's rectangle, so both curves drew on
+    top of each other with overlapping axes. The geometry is set through LabTalk
+    (`layer.unit=1` = percent, then `layerN.x/y.from/to`), which reads back exactly.
     """
     if isinstance(layer_type, str) and layer_type.strip().isdigit():
         layer_type = int(layer_type.strip())   # "2" from a model is still the code 2
@@ -3421,6 +3532,7 @@ def add_layer(graph, layer_type="right"):
     else:
         raise OriginError("bad_layer_type", "layer_type 不认识：%r" % (layer_type,),
                           ["可用：%s" % ", ".join(sorted(LAYER_TYPES))])
+    rect = _rect_of(position) if position is not None else None
 
     def run():
         gr = _graph_of(origin(), graph)
@@ -3435,6 +3547,16 @@ def add_layer(graph, layer_type="right"):
                                "可用名称：%s" % ", ".join(sorted(LAYER_TYPES))])
         made = _safe(lambda: lay.name, "") or ""
         base = LAYER_NAME_BY_CODE.get(code, "?")
+        placed, geo_readback = None, None
+        if rect is not None:
+            placed = _set_layer_rect(origin(), gr.name, after - 1, rect)
+            if not placed["ok"]:
+                raise OriginError(
+                    "layer_position_failed",
+                    "层加上了，但位置没设成：要 [left,bottom,right,top]=%r，读回 %r"
+                    % (rect, placed["readback"]),
+                    ["position 是页面百分比 [left, bottom, right, top]",
+                     "省略 position 就沿用 Origin 默认位置（会叠在第 0 层上）"])
         # Origin numbers repeats: RightY / RightY1, Inset / Inset1... The old
         # endswith(base) test therefore rejected every second and later repeat and
         # downgraded a layer that really was added to "readback_only" (which reads as
@@ -3448,7 +3570,8 @@ def add_layer(graph, layer_type="right"):
                          "layer_name_from_origin": made,
                          "layer_index": after - 1,
                          "layer_counted_from": "page[i] until it stops existing",
-                         "proof_level": proof,
+                         **({"position": placed} if placed else {}),
+                         "proof_level": proof if placed is None or placed["ok"] else "unverified",
                          "next_actions": ["origin_plot 时给 graph 和 layer=%d 往这层画曲线" % (after - 1)]})
 
     return call(run)
@@ -5254,6 +5377,12 @@ def chart_render(name, source="", columns=None, x=None, y=None, output_dir="",
     titles = preset.get("default_axis_titles") or {}
     xt = x_title if x_title is not None else titles.get("x", "")
     yt = y_title if y_title is not None else titles.get("y", "")
+    # A horizontal bar transposes the data onto the page: measured 2026-12-03, xlim was
+    # 0.5..4.5 (the CATEGORY axis) and ylim 0..225 (the value axis), so the preset's
+    # "x = category, y = value" titles land on the wrong axes. Swap them for that kind
+    # instead of shipping a chart whose axis titles describe the other axis.
+    if kind == "horizontal_bar":
+        xt, yt = yt, xt
     out = figure(source=source, columns=columns, x=x, y=y, plot_type=kind,
                  title=title if title is not None else preset.get("description", "")[:60],
                  x_title=xt, y_title=yt, fmt=fmt, width=width,

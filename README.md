@@ -31,6 +31,29 @@
 
 > 上图由 `scripts/make_preview.py` 生成：导入 → 画两条曲线 → 配色与符号 → 关掉图例 → 导出 PNG，全部走本插件自己的引擎调用，轴标题与图例可见性都读回校验后才导出。数据是 `sample.dat` 的合成序列，不含任何真实实验数据。
 
+### 组合图与新增图型
+
+<table>
+<tr>
+<td width="50%"><img src="docs/shot-composite-dual.png" alt="双 Y 轴：左轴衰减曲线，右轴残差散点"></td>
+<td width="50%"><img src="docs/shot-composite-box.png" alt="箱线图：一列数据一个箱，X 轴是分类轴"></td>
+</tr>
+<tr>
+<td align="center"><b>双 Y 轴</b><br/>左轴 0–100、右轴 −2–2，两条曲线各自独立成层</td>
+<td align="center"><b>箱线图</b><br/>Q1/中位/Q3 与须线，X 轴为分类轴</td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/shot-composite-hbar.png" alt="横向柱：条长等于数值"></td>
+</tr>
+<tr>
+<td colspan="2" align="center"><b>横向柱</b>（0.4.27 新增）<br/>条长等于数值；数据被转置到页面，类别在 Y 轴</td>
+</tr>
+</table>
+
+这三张由 `scripts/make_composites.py` 生成，同样是真实 Origin 导出：每张导出前都断言层数与该层曲线数（双 Y 轴要求 `[1, 1]`），不对齐就不落盘，导出后也没有任何图像编辑。数据是闭式合成的，不含真实实验数据。
+
+**已知限制**：横向柱的轴标题在 Origin 默认页面边距下会被裁切。清 `xb.text$` 能读回空字符串，但渲染仍显示那一行；改图层矩形（`place_layer`）会把柱子清空却仍报"1 条曲线"。两条路都比没有标题更糟，所以这张图不带标题，并把它写在这里而不是藏起来。
+
 ---
 
 ## 这份代码的目标
@@ -439,6 +462,7 @@ dsh-origin-bridge/
 ├── icon.svg             # 卡片图标（scripts/make_icon.py 生成）
 ├── locale/*.json        # dsh 卡片显示名与描述
 ├── scripts/make_preview.py # 重新生成 docs/preview.png（关掉图例后才导出）
+├── scripts/make_composites.py # 重新生成 docs/shot-composite-*.png（双 Y 轴/箱线/横向柱）
 └── test_*.py / smoke_test.py / edge_checks.py / fidelity_check.py   # 1019 项离线与真机检查（随包发布）
     （check_claims.py 重测各套件并核对两份 README 的覆盖数字，CI 也跑）
 ```

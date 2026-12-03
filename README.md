@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <sub>28 个工具 · <b>999 项随包检查全部实测通过</b> · 数据不出本机 · 支持工作站 <code>.txt</code> / <code>.bin</code></sub>
+  <sub>28 个工具 · <b>1019 项随包检查全部实测通过</b> · 数据不出本机 · 支持工作站 <code>.txt</code> / <code>.bin</code></sub>
 </p>
 
 <p align="center">
   <a href="#安装"><img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20Origin%202021%2B-blue"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-998%2F998%20passing-brightgreen">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1019%2F1019%20passing-brightgreen">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-lightgrey">
   <a href="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml"><img alt="offline checks" src="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml/badge.svg"></a>
 </p>
@@ -41,7 +41,7 @@
 2. **不谎报成功。** 写操作要么读回证据，要么明确失败/降级；`unknown` 就说 `unknown`，绝不把"请求发出去了"当成"事情做成了"。
 3. **生命周期 fail-closed。** 会话锁、实例归属、退出、超时：拿不准就拒绝或如实报告，不猜、不静默重试写操作、不杀归属不明的进程。
 4. **不碰用户的东西。** 有窗口的 Origin 永远不动；只读文件不覆盖；测试数据与提示词不上传、不进包。
-5. **数字可复跑。** README 里的覆盖数字由 `check_claims.py` 对账；随包附 **999 项**离线/边界检查，任何人都能复跑。
+5. **数字可复跑。** README 里的覆盖数字由 `check_claims.py` 对账；随包附 **1019 项**离线/边界检查，任何人都能复跑。
 
 **明确的非目标**：工具数量竞赛、云端渲染、改写 Origin 本身。单 COM worker 是当前的有意选择——除非实测证明它隔离不了，否则不引入多 worker 的复杂度。
 
@@ -58,7 +58,7 @@
 - **数据不出本机。** 没有 API key、没有云端组件，dsh 拉起一个本地 Python 进程，通过 OriginLab 官方的 [`originpro`](https://pypi.org/project/originpro/) 驱动你机器上的 Origin。
 - **每一步都有证据。** Origin 的 X-Function 普遍"返回成功但什么都没发生"。这里画图后读回轴范围与数据跨度比对，导出后校验文件存在/体积/文件头魔数，样式逐项读回——读不回的进 `failed` 列表，不会假装成功。
 - **不是 74 个工具，是 28 个。** 每个都有实测用途，工具描述里写着实测限制，模型不会踩坑。
-- **999 项随包检查，不是自称。** 九个离线套件（asciiio 150、binio 26、lifecycle 147、paths 62、json 63、readfile 12、labtalk 47、evidence 137、sheet 75）加三个真机套件（smoke 134、edge 86、fidelity 60）**随包发布，你可以直接复跑**，本文里每一个数字都由 `check_claims.py` 重新跑一遍再对账。这一版的数字全部来自实际运行：离线 719 项在**没有 Origin** 的解释器上跑，smoke 与 edge 在装好的 OriginPro 2024 + originpro 1.1.15 上跑（**134/134、86/86、60/60**，其中 edge 里"随包启动器能拉起 server"这一条在 0.4.19 的机器上是红的）。另有开发侧资产一套 **1139 例全链路题库**（`cases/` + `run_cases.py`，含提示词与模拟数据，不随包分发）——它最后一次全绿是 0.4.19 那一轮；**本版没有复跑它**，因为它在仓库之外，本版所有新增回归都落在上面那两个随包套件里。originpro 的十几个文档陷阱全部记录在案并绕开。
+- **1019 项随包检查，不是自称。** 九个离线套件（asciiio 150、binio 26、lifecycle 147、paths 62、json 63、readfile 12、labtalk 47、evidence 151、sheet 75）加三个真机套件（smoke 134、edge 92、fidelity 60）**随包发布，你可以直接复跑**，本文里每一个数字都由 `check_claims.py` 重新跑一遍再对账。这一版的数字全部来自实际运行：离线 733 项在**没有 Origin** 的解释器上跑，smoke 与 edge 在装好的 OriginPro 2024 + originpro 1.1.15 上跑（**134/134、92/92、60/60**，其中 edge 里"随包启动器能拉起 server"这一条在 0.4.19 的机器上是红的）。另有开发侧资产一套 **1139 例全链路题库**（`cases/` + `run_cases.py`，含提示词与模拟数据，不随包分发）——它最后一次全绿是 0.4.19 那一轮；**本版没有复跑它**，因为它在仓库之外，本版所有新增回归都落在上面那两个随包套件里。originpro 的十几个文档陷阱全部记录在案并绕开。
 
 ## 它能做什么
 
@@ -160,12 +160,12 @@ pip install -r requirements.txt      # 国内网络慢就加 -i https://pypi.tun
 
 ```powershell
 .\.venv\Scripts\python.exe smoke_test.py              # 134 项，看到 ALL GOOD 才算过
-.\.venv\Scripts\python.exe edge_checks.py             # 86 项边界
+.\.venv\Scripts\python.exe edge_checks.py             # 92 项边界
 .\.venv\Scripts\python.exe fidelity_check.py           # 60 项，数值保真：源文件 → 工作表 → CSV 全程逐值比对
 .\.venv\Scripts\python.exe test_asciiio.py            # 150 项，不需要 Origin
 .\.venv\Scripts\python.exe test_binio.py              # 26 项，不需要 Origin；有真实 .bin 时会跟厂商 .txt 逐点对账
 .\.venv\Scripts\python.exe test_lifecycle.py          # 147 项，不需要 Origin：实例分类/归属回收/掉线重连/超时取消/退出核实/会话锁的安全边界
-.\.venv\Scripts\python.exe test_evidence.py           # 137 项，不需要 Origin：读回证据（旧文件不算证据）/改名候选的新鲜度/close_pages 空名单/探测失败时不认领实例
+.\.venv\Scripts\python.exe test_evidence.py           # 151 项，不需要 Origin：读回证据（旧文件不算证据）/改名候选的新鲜度/close_pages 空名单/探测失败时不认领实例
 .\.venv\Scripts\python.exe test_paths.py              # 62 项，不需要 Origin：导出/保存目标路径的规范化与拒绝
 .\.venv\Scripts\python.exe test_json_safety.py        # 63 项，不需要 Origin：返回值必须是严格 JSON，工具载荷自己的 JSON 也要严格
 .\.venv\Scripts\python.exe test_readfile.py        # 12 项，不需要 Origin：read_file 的 sample 与二进制表格拒绝
@@ -178,7 +178,7 @@ pip install -r requirements.txt      # 国内网络慢就加 -i https://pypi.tun
 >
 > 想让**官方 MCP SDK**（而不是这里的裸 JSON-RPC 客户端）验证一遍：`pip install "mcp>=1.0"` 再 `python client_check.py`。它不在 requirements 里是有意的（桥本身不依赖 SDK）；没装时会给出可读的安装提示而不是 traceback。
 
-上面这 999 项随包发布，你可以自己复跑。那 **1139 例全链路题库是开发侧资产**（`cases/` + `run_cases.py`），跑的是真实 stdio 服务器 + 本机 Origin，用它的提示词和你的原始数据都不适合公开，所以没有进仓库、也没有进 npm 包；它的最后一次全绿是 0.4.19 那轮，此后没有再复跑过它（不在本仓库里）。这一版的所有数字都是上面那两组套件的实际运行结果。
+上面这 1019 项随包发布，你可以自己复跑。那 **1139 例全链路题库是开发侧资产**（`cases/` + `run_cases.py`），跑的是真实 stdio 服务器 + 本机 Origin，用它的提示词和你的原始数据都不适合公开，所以没有进仓库、也没有进 npm 包；它的最后一次全绿是 0.4.19 那轮，此后没有再复跑过它（不在本仓库里）。这一版的所有数字都是上面那两组套件的实际运行结果。
 
 ### 不是 dsh，是别的 MCP 客户端
 
@@ -233,7 +233,7 @@ powershell -ExecutionPolicy Bypass -File .\install_dsh.ps1 -Profile desktop
 | `origin_read_sheet` | **import 的反向**：把工作表里的数据读回来——长名/单位/显示格式/列类型（numeric、text、mixed、empty、**code**）/有效行数，加前 `rows` 行（1–200）的值（缺值为 null）；给 `path` 就把整张表写成 csv/tsv/txt 并**回读核对**（表头、行数、每行格数、抽查格子），返回字节数与 sha256。`dates="iso"` 时把日期列的序列号换算成 ISO 文本（只对 D 标签是日期格式的列、原始值留在 `sample_raw`）。`worksheet` 也接受**名字**：`Book1` / `Sheet1` / `Book1/Sheet1` / `[Book1]Sheet1`，所以 `origin_open` 打开的工程里的数据现在读得出来 |
 | `origin_write` | 内联数据建表：窄表 `columns={列名:[值…]}`，宽表 `headers`+`rows`（一次写完） |
 | `origin_formula` | 给列设计算公式（Fx）做派生列：设完公式**重算一次**再读回行数与首末值（`recalculated`），并给 `previous_formula`。实测边界：Origin 不会在源列被外部修改后自动重算，之后要自己 `origin_labtalk("run -p au;")` |
-| `origin_plot` | 单条或**多条**曲线；`template` 走 Origin 自带图模；`graph`+`layer` 往指定层画 |
+| `origin_plot` | 单条或**多条**曲线；`template` 走 Origin 自带图模；`graph`+`layer` 往指定层画。`plot_type` 支持 `line`/`scatter`/`line_symbol`/`column`，以及 0.4.27 起实测可画的 `box`（箱线，X 轴是分类轴）、`horizontal_bar`（横向柱）、`scatter_arrow`（带箭头散点）；后三种只能单序列调用 |
 | `origin_layer` | 加层（右 Y 轴、上下多面板），返回 Origin 给这层起的名字作为证据 |
 | `origin_legend` | 图例：按列长名自动生成或写死，13 个位置，文字/可见性/坐标都读回。自动生成那一路按"行数 == 本层曲线数"验收，不是"命令没报错就算成功" |
 | `origin_style` | 轴标题、**对数轴**、范围与步长、逐曲线颜色/线宽/符号形状/大小/填充/透明度，**每项读回验证** |
@@ -353,6 +353,8 @@ Origin Bridge 的做法：
 | `chart_check` 与被拒的预设 | 40 个预设里 13 个画不出来（box/radar/sankey/3d…）、2 个只要一列，而 `chart_check` 对它们全答 `status: ok`——先调它"省一次失败"反而给了通行证 | `chart_check` 现在会试一次 `_preset_kind`、检查必需列数，把"渲染会拒绝"写进 `issues`；列长不一致、全 NaN 也在这里报 |
 | `origin_labtalk` 的 `numeric` 读回 | 对不存在的变量返回 0（LabTalk 的语义），旧代码把"有读回"就判 `verified`——一个常量 0 被当成证据 | 读回值为 0/空/None 时降级并警告"LabTalk 对不存在的变量也返回 0，不能当证据"；同时对比执行前后的页面数 |
 | `origin_plot` 的 `source_sheet` | 返回裸表名（`Sheet1`），而 `origin_fit(worksheet=…)` 只认句柄 → 照着 hint 做报 `worksheet_not_found` | `source_sheet` 现在返回**句柄**，表名单独放 `source_sheet_name` |
+| 图类型"能画"的判断 | `plotxy ... plot:=N` 对很多 id 都返回 `True`，但画出来是**空图**；`new_graph(template="radar")` 也照样返回一个页面，而页面里 **0 条曲线**（2026-12-03 实测 radar/box/pie 全是空页，模板名不存在时返回 None 或空页）。所以"拿到页面"或"命令返回 True"都不是证据 | 每个新类型都**导出成 PNG 逐张目视**后才认定：`206`=箱线（数据正确）、`215`=横向柱（条长=值）、`208`=带箭头散点。判定用 `plots_in_layer` + 导出文件结构校验，不看返回值 |
+| 箱线图的 X 轴 | 是**分类轴**：一列数据画一个箱，箱的位置与 x 数值无关。0.4.27 加进去时被"X 轴跨度必须匹配数据范围"的防空图校验误判成"图是空的"（实测 0.5..1.5 vs 数据 1..6） | 这条校验只对 `plot_type="box"` 豁免，并在结果里回 `x_axis_kind: "category"` 说明原因；其余类型照旧检查 |
 | `origin_view` 的 width 回退 | 带尺寸的 `save_fig` 失败时会回退到不带尺寸的那次调用，返回的图就变成页面自有尺寸——旧代码不比对、也没有 `width` 字段，900 px 的"预览"可能是 3216 px | 返回 `width` / `width_applied`；没生效（回退或尺寸差 >2%）时进 `warnings` 并写明实际尺寸 |
 
 ## 已知边界
@@ -399,7 +401,8 @@ Origin Bridge 的做法：
 | 解释器找不到 / `origin-bridge` 一启动就退出（9009） | PATH 上第一个 `python` 常是 Windows 商店的"应用执行别名"（0 字节，一跑就 9009），把真解释器挡在后面。先跑 `node bin/origin-bridge.mjs --check` 看它选了谁、`import numpy/originpro` 是否 OK；用 `setx ORIGIN_BRIDGE_PYTHON "<真解释器路径>"` 指定即可。dsh 侧同理：`cordis.patch.yml` 的默认命令是 PATH 上的 `python` |
 | `unknown_arguments` | 参数名拼错了（`colour` 而不是 `color`、`xscale` 而不是 `x_scale`）。0.4.22 起这类键会被**明确拒绝**并列出可用参数——以前是被静默接受、什么也没改，看起来像调用成功 |
 | `plot_empty_column` | 指定的 y 列一个数值都没有（文本列或整列空）。以前会画出一张 0..10 的空图还报 `verified`。用 `origin_read_sheet` 看列里到底是什么 |
-| `preset_kind_unsupported` | 这个预设要的图类型 Origin 画不出来（box / radar / sankey / 3d…）。报错里会指出该用哪个工具（`origin_matrix` / `origin_layer`+`origin_plot` / `origin_fit`）。要折线/散点/柱状就直接传 `plot_type=` |
+| `preset_kind_unsupported` | 这个预设要的图类型 Origin 画不出来（radar / sankey / heatmap / 3d / violin / ridgeline / forest / bubble / paired_line / matrix…）。报错里会指出该用哪个工具（`origin_matrix` / `origin_layer`+`origin_plot` / `origin_fit`）。`box`、`horizontal_bar`、`scatter_arrow` 从 0.4.27 起**能画**（实测导出后逐张看过），其余可直接传 `plot_type=` 用折线/散点/点线/柱状 |
+| `plot_type_needs_single_series` | `box` / `horizontal_bar` / `scatter_arrow` 只有单序列 plotxy 路径支持；一次画多列、指定 `layer`/`graph`/`template` 会走 `add_plot`，而它没有这三种的字母选项。拆成单独一次调用即可 |
 | `linear_ignored_starts` | `origin_fit(kind="linear")` 没有"初值"这回事，`starts` 会被当成把参数**钉死**（旧行为），现在直接拒绝。要固定截距/斜率用 `fixed={"Intercept": 0}`；要初值用 `kind=nlfitsing` 的非线性拟合 |
 | 装好了但一个 origin 工具都没有（尤其非 desktop profile） | 先 `python check_patch.py` 验证补丁：`server.py` 的路径必须来自 `ctx.get('profileContext').dir`，写死 `profiles/desktop` 会让其它 profile 静默丢光工具。老版本（≤0.4.21）的补丁就是写死的，升级后需要重装或把那一行改掉 |
 | 安装器说"已经装过了"但工具没有 | ≤0.4.21 的 `install_dsh.ps1` 用整文件子串匹配 id，注释里出现 id 就算命中，于是它什么都没写就 `exit 0`。0.4.22 起改成按 YAML 行锚定，且每次写完都用 PyYAML 校验、失败自动从备份回滚 |
@@ -436,7 +439,7 @@ dsh-origin-bridge/
 ├── icon.svg             # 卡片图标（scripts/make_icon.py 生成）
 ├── locale/*.json        # dsh 卡片显示名与描述
 ├── scripts/make_preview.py # 重新生成 docs/preview.png（关掉图例后才导出）
-└── test_*.py / smoke_test.py / edge_checks.py / fidelity_check.py   # 999 项离线与真机检查（随包发布）
+└── test_*.py / smoke_test.py / edge_checks.py / fidelity_check.py   # 1019 项离线与真机检查（随包发布）
     （check_claims.py 重测各套件并核对两份 README 的覆盖数字，CI 也跑）
 ```
 

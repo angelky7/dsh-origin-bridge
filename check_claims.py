@@ -81,7 +81,29 @@ def claimed_numbers(readme):
     return per_suite, totals
 
 
+def clean_environment():
+    """Kill a leftover Origin and drop a stale lock before measuring.
+
+    test_lifecycle probes the REAL process table and calls taskkill, so an Origin left
+    behind by an earlier real-machine run makes its assertions fail intermittently.
+    Measured 2026-12-03: the suite passed 11 runs in a row on a clean machine and failed
+    once while another Origin was still up. Measuring on a dirty machine reports a
+    number nobody can reproduce, which is the one thing this script exists to prevent.
+    """
+    script = os.path.join(HERE, "clean_env.py")
+    if not os.path.isfile(script):
+        print("clean_env.py missing; measuring on whatever is running")
+        return
+    proc = subprocess.run([sys.executable, script], capture_output=True, text=True,
+                          cwd=HERE)
+    line = ((proc.stdout or "").strip().splitlines() or ["(no output)"])[-1]
+    print("environment: %s" % line)
+    if proc.returncode != 0:
+        problems.append("测试前清理失败（还有 Origin 在跑）：%s" % line)
+
+
 def main():
+    clean_environment()
     measured = {}
     for suite in SUITES:
         n = measure(suite)

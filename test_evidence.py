@@ -810,6 +810,32 @@ def test_inspect_book_summary():
           originlab._book_summary(type("WBook", (), {"__iter__": lambda s: iter([])})()) == [])
 
 
+def test_plot_kind_tables():
+    """The plot kinds that only plotxy can draw are declared as such."""
+    for kind in ("box", "horizontal_bar", "scatter_arrow"):
+        check("%s has a plotxy id" % kind, kind in originlab.PLOT_CODES, kind)
+        check("%s is marked plotxy-only" % kind, kind in originlab.PLOT_XY_ONLY, kind)
+        check("%s is reachable from a preset kind" % kind,
+              kind in originlab._PRESET_KINDS, sorted(originlab._PRESET_KINDS))
+    check("the original four kinds are unchanged",
+          [originlab.PLOT_CODES[k] for k in ("line", "scatter", "line_symbol", "column")]
+          == [200, 201, 202, 203],
+          [originlab.PLOT_CODES[k] for k in ("line", "scatter", "line_symbol", "column")])
+    check("every plotxy-only kind also has a letter (so the error path is not a KeyError)",
+          all(k in originlab.PLOT_LETTERS for k in originlab.PLOT_XY_ONLY),
+          sorted(originlab.PLOT_XY_ONLY))
+    check("horizontal_bar is no longer drawn as a vertical column",
+          originlab._PRESET_KINDS["horizontal_bar"][0] == "horizontal_bar",
+          originlab._PRESET_KINDS["horizontal_bar"])
+    check("box is no longer refused",
+          originlab._PRESET_KINDS.get("box", ("", ""))[0] == "box",
+          originlab._PRESET_KINDS.get("box"))
+    check("kinds that cannot be drawn are still refused",
+          all(k not in originlab._PRESET_KINDS
+              for k in ("radar", "sankey", "heatmap", "3d_line", "violin")),
+          sorted(originlab._PRESET_KINDS))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="origin_bridge_evidence_")
     try:
@@ -834,6 +860,7 @@ def main():
         test_file_verification(tmp)
         test_view_width_reporting()
         test_inspect_book_summary()
+        test_plot_kind_tables()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

@@ -525,6 +525,36 @@ def main():
     check("a text column is not called numeric",
           any(k == "text" for _b, _s, _n, k in flat), flat[:8])
 
+    # 0.4.27: three plot types that Origin can really draw, verified by looking at the
+    # exported picture (plotxy answers True for ids it draws nothing for, so the return
+    # value alone proves nothing).
+    nt = rpc.tool("origin_write", {"columns": {"x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                                               "y": [2.0, 4.0, 3.0, 5.0, 4.5, 6.0]}})
+    nth = nt.get("worksheet")
+    for kind, expect in (("box", "category"), ("horizontal_bar", None),
+                         ("scatter_arrow", None)):
+        got = rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2,
+                                       "plot_type": kind})
+        check("%s really draws a series" % kind,
+              got.get("ok") is True and (got.get("plots_in_layer") or 0) >= 1,
+              (got.get("code"), got.get("plots_in_layer")))
+        if expect:
+            check("%s reports its X axis as a category axis" % kind,
+                  got.get("x_axis_kind") == expect, got.get("x_axis_kind"))
+    # A box plot's axis is categorical, so the "axis span must match the data" guard
+    # must not call a correct box plot empty (measured 2026-12-03: it did).
+    check("a box plot is not rejected as an empty chart",
+          rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2,
+                                   "plot_type": "box"}).get("code") is None,
+          rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2,
+                                   "plot_type": "box"}).get("code"))
+    # add_plot has no box/horizontal/arrow letter: asking for one on a multi-series
+    # call must be refused, not silently drawn as a plain series.
+    multi = rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": [2, 1],
+                                     "plot_type": "box"})
+    check("box on a multi-series call is refused by name",
+          multi.get("code") == "plot_type_needs_single_series", multi.get("code"))
+
     closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
     check("close_pages accepts the sheet name the other tools hand out",
           sheet_name in (closed_sheet.get("closed_matched_by") or {}).values(),

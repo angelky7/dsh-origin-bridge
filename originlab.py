@@ -33,9 +33,18 @@ MISSING_SENTINEL = -1.23456789e-300
 _INF = float("inf")
 # Verified against OriginPro 2024 SR1 by exporting each code and looking at the
 # image: 200 line, 201 symbol, 202 line+symbol, 203 column.
-PLOT_CODES = {"line": 200, "scatter": 201, "line_symbol": 202, "column": 203}
-# Same four kinds as the letters add_plot() takes (verified by viewing the export).
-PLOT_LETTERS = {"line": "l", "scatter": "s", "line_symbol": "y", "column": "c"}
+PLOT_CODES = {"line": 200, "scatter": 201, "line_symbol": 202, "column": 203,
+              # Measured on OriginPro 2024 SR1 (2026-12-03) by exporting each id and
+              # looking at the picture, not by trusting the return value: plotxy
+              # answers True for ids it then draws nothing for.
+              "box": 206, "horizontal_bar": 215, "scatter_arrow": 208}
+# Same kinds as the letters add_plot() takes (verified by viewing the export).
+PLOT_LETTERS = {"line": "l", "scatter": "s", "line_symbol": "y", "column": "c",
+                "box": "b", "horizontal_bar": "b", "scatter_arrow": "s"}
+# Kinds that only work through plotxy. add_plot takes a letter and has no box /
+# horizontal / arrow option, so asking for one of these on a multi-series or
+# second-layer call has to be refused rather than silently drawn as a plain series.
+PLOT_XY_ONLY = ("box", "horizontal_bar", "scatter_arrow")
 # originpro passes this integer straight to layadd, and the layer's own name is the
 # proof: read back as BottomXLeftY/TopX/RightY/LeftY/TopXRightY/BottomXRightY/Inset.
 # Humans say "bottom" for the plain below-axis layer, which is code 0 (BottomXLeftY).
@@ -2712,6 +2721,15 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
                                   ["origin_inspect 看当前页面清单"])
             channel = "plotxy"
         else:
+            if plot_type in PLOT_XY_ONLY:
+                # add_plot takes a one-letter kind and has no box / horizontal /
+                # arrow option. Drawing a plain series instead would hand back a
+                # picture that is not the one that was asked for.
+                raise OriginError(
+                    "plot_type_needs_single_series",
+                    "plot_type=%r 只有单序列 plotxy 路径支持：这条调用会走 add_plot" % plot_type,
+                    ["把它拆成单独一次 origin_plot（一次一列 y，不要给 layer/graph/template）",
+                     "或用 plot_type=line/scatter/line_symbol/column 画多层多列"])
             if layer:
                 gr = _graph_of(op, graph)
                 if gr is None:
@@ -2776,7 +2794,13 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
                  "或者换一个数值列当 x"])
         span = {"x_axis_from": x_from, "x_axis_to": x_to, "graph_page": gr.name,
                 "layer": int(layer), "plots_in_layer": drawn}
-        if xvals and x_from is not None and x_to is not None:
+        # A box plot's X axis is the CATEGORY axis: Origin lays the one box out at
+        # position 1 whatever the x values are, so comparing the axis span with the
+        # data range called a correct box plot "空的" (measured 2026-12-03: 0.5..1.5
+        # against data 1..6). The check exists to catch an empty plot, so it is
+        # skipped exactly for the kinds whose axis is not the data.
+        categorical_x = plot_type == "box"
+        if xvals and x_from is not None and x_to is not None and not categorical_x:
             want = max(xvals) - min(xvals)
             got = abs(x_to - x_from)
             span["x_data_span"] = want
@@ -2786,6 +2810,10 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
                     "X 轴读回 %g..%g 与数据范围 %g..%g 不符，图是空的" % (x_from, x_to, min(xvals), max(xvals)),
                     ["确认 x 指定的列是数值列且非空"],
                 )
+        if categorical_x:
+            span["x_axis_kind"] = "category"
+            span["note"] = ("箱线图的 X 轴是分类轴：一列数据画一个箱，箱的位置与 x 的数值无关；"
+                            "要按组对比，每组单独画一次，或先把分组编码")
         if drawn < len(yis):
             raise OriginError("plot_incomplete",
                               "要求 %d 条曲线，层里只有 %d 条" % (len(yis), drawn),
@@ -4891,7 +4919,9 @@ _PRESET_KINDS = {
     "hist": ("column", "预设要直方图：这里把值按柱状画，分箱请用 Origin 自己的直方图或 origin_plot"),
     "stacked_bar": ("column", "预设要堆叠柱：这里画的是并列柱"),
     "percent_stacked_bar": ("column", "预设要百分比堆叠柱：这里画的是并列柱"),
-    "horizontal_bar": ("column", "预设要横向柱：这里画的是纵向柱，坐标轴要自己换 origin_style"),
+    "horizontal_bar": ("horizontal_bar", ""),
+    "box": ("box", ""),
+    "scatter_arrow": ("scatter_arrow", ""),
 }
 # Requested kinds these primitives draw EXACTLY (Origin calls a bar chart "column"),
 # so a mapping with no note is only allowed for these.

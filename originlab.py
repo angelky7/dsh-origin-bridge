@@ -2150,10 +2150,25 @@ _SHEET_SAMPLE_MAX = 200
 _ORIGIN_DATE_EPOCH = datetime.datetime(1899, 12, 30)
 _ORIGIN_PHANTOM_LIMIT = 61        # serials below this sit in the 1900 leap-day region
 _DATE_FMT_HINT = re.compile(r"(yy.*(mm|dd)|(mm|dd).*yy)", re.IGNORECASE)
+# OriginExt.DataFormat values. Read from the column object (`col.GetDataFormat()`),
+# which is exactly how originpro's own Worksheet.to_list decides, rather than from the
+# D label row — that row always answers "" in originpro 1.1.15.
+_DF_TIME = 2
+_DF_DATE = 3
+_DATE_FORMAT_NAMES = {_DF_DATE: "date", _DF_TIME: "time"}
+
+
+def _date_fmt_name(code):
+    """Readable name for a column's DataFormat code ('date' / 'time' / the number)."""
+    return _DATE_FORMAT_NAMES.get(code, "format=%r" % (code,))
 
 
 def _looks_like_date_format(text):
-    """True when a column's D label describes a date/time (needs year AND month/day)."""
+    """True when a column's D label describes a date/time (needs year AND month/day).
+
+    Kept for callers that only have the label text; the reader itself no longer uses it
+    to decide, because that label is empty for every column in originpro 1.1.15.
+    """
     return bool(_DATE_FMT_HINT.search(str(text or "")))
 
 
@@ -2416,11 +2431,16 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
                 warnings.append("第 %d 列 %r 一行有效值都没有（空列照样导出，只有表头）"
                                 % (idxs[k] + 1, headers[k]))
 
-        # dates="iso": the columns whose D label says "date" are written as ISO text
-        # instead of Origin's day count. The decision comes from the declared format,
-        # never from guessing at the numbers, and the raw values are still returned so
-        # nothing is hidden.
-        date_cols = [k for k, d in enumerate(display) if _looks_like_date_format(d)]
+        # dates="iso": a column is converted only when Origin says its DATA FORMAT is
+        # date/time. `ws.get_label(i, "D")` was used before and always returns "" in
+        # originpro 1.1.15 (a real-machine audit found the feature therefore never
+        # converted anything and silently returned the raw day count for every column),
+        # so the format is read from the column object, exactly as originpro's own
+        # Worksheet.to_list does: `col.GetDataFormat()` against OriginExt's DF_* codes.
+        fmt_codes = [_safe(lambda i=i: int(ws._find_col(i).GetDataFormat()), None)
+                     for i in idxs] if hasattr(ws, "_find_col") else [None] * len(idxs)
+        is_date = [f in (_DF_DATE, _DF_TIME) for f in fmt_codes]
+        date_cols = [k for k, d in enumerate(is_date) if d]
         iso_cols = set(date_cols) if dates == "iso" else set()
 
         def text_of(k, value):
@@ -2433,7 +2453,7 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
         if iso_cols:
             warnings.append("dates=iso：这些列的日期序列号已按 1899-12-30 原点换算成 ISO 文本 "
                             "（45292.0 -> 2024-01-01）：%s；原始数值仍在 sample_raw 里"
-                            % ", ".join("%s(%s)" % (headers[k], display[k])
+                            % ", ".join("%s(%s)" % (headers[k], _date_fmt_name(fmt_codes[k]))
                                         for k in sorted(iso_cols)))
 
         sample = {}
@@ -2478,7 +2498,8 @@ def read_sheet(worksheet, rows=20, columns=None, path="", fmt="csv", encoding="u
         if sample_raw:
             out["sample_raw"] = sample_raw
         if iso_cols:
-            out["dates_converted"] = {headers[k]: display[k] for k in sorted(iso_cols)}
+            out["dates_converted"] = {headers[k]: _date_fmt_name(fmt_codes[k])
+                                      for k in sorted(iso_cols)}
         if sample_display:
             out["sample_display"] = sample_display
 
@@ -2819,6 +2840,15 @@ def plot(worksheet, x=1, y=2, plot_type="line", graph_name="", title="",
             span["x_axis_kind"] = "category"
             span["note"] = ("箱线图的 X 轴是分类轴：一列数据画一个箱，箱的位置与 x 的数值无关；"
                             "要按组对比，每组单独画一次，或先把分组编码")
+            # Origin's box statistics are not numpy's: measured 2026-12-21 on
+            # [1,2,3,4,5,6,100], Origin gives Q1=2 / Q3=6 while numpy's default linear
+            # method gives 2.5 / 5.5, and the whiskers run to the data min/max rather
+            # than 1.5*IQR. Say so, or the user will think the data is wrong when it
+            # simply does not match a matplotlib/numpy figure.
+            span.setdefault("warnings", []).append(
+                "箱体与须线用的是 Origin 自己的算法：分位数与 numpy 默认线性分位数不同"
+                "（实测 [1,2,3,4,5,6,100] 下 Origin Q1/Q3=2/6，numpy=2.5/5.5），"
+                "须线到数据最大/最小而不是 1.5×IQR；与 matplotlib 图对不上是算法差异，不是数据错")
         if plot_type == "horizontal_bar":
             # The data is transposed onto the page: the category axis is X and the
             # values run along Y (measured xlim 0.5..4.5 against ylim 0..225). Say so,
@@ -3036,10 +3066,20 @@ def style(graph, layer=0, series=None, x_title="", y_title="", x_scale="", y_sca
         # name, so the axis shows "response" and "%(?X)" on two lines (measured
         # 2026-12-03). When the caller did not set an X title, clear the token: the
         # category name Origin wrote is the useful line, the token is debris.
+        #
+        # This MUST go through the layer object. `xb.text$` is a LabTalk property of the
+        # ACTIVE window, and style() never activates the target — measured 2026-12-21,
+        # calling style(graphB, y_title=…) while graphA was active CLEARED graphA's X
+        # title ("AAA" -> "") and left graphB's debris in place.
         if not x_title:
             xt_now = _safe(lambda l=lay: str(l.axis("x").title), "")
             if _title_token(xt_now):
-                _safe(lambda: origin().lt_exec('xb.text$="";'))
+                _safe(lambda: setattr(lay.axis("x"), "title", ""), None)
+                still = _safe(lambda l=lay: str(l.axis("x").title), "")
+                if _title_token(still):
+                    # The token did not go away; say so rather than pretend it did.
+                    failed.append({"op": "x_title_token_clear", "readback": still,
+                                   "error": "轴标题仍是未展开的令牌 %r" % still})
         if x_scale:
             want = SCALE_TYPES.get(str(x_scale).lower())
             if want is None:
@@ -3427,28 +3467,63 @@ def legend_entries(graph="", layer=0, entries=None, position="", show=True):
     return call(run)
 
 
+def _layer_box_of(rect):
+    """[left, bottom, right, top] (page %) -> the layer's own box properties.
+
+    Origin's layer rectangle is left/width/top/height, with `top` measured from the TOP
+    of the page, so top = 100 - rect[3]. Pure so the conversion can be tested without
+    Origin — getting it wrong is what made place_layer write axis ranges instead.
+    """
+    left, bottom, right, top = rect
+    return {"left": left, "width": right - left,
+            "top": 100.0 - top, "height": top - bottom}
+
+
 def _set_layer_rect(op, graph_name, index, rect):
     """Put layer `index` at `rect` = [left, bottom, right, top] in page percent.
 
-    Five separate statements, each read back. A combined script does not survive
-    (measured 2026-12-03: it read back [10, 90, 8, 46] for a wanted [10, 8, 90, 46]),
-    and `layerN.*` only resolves against the ACTIVE window — with the page inactive the
-    same statements read back as nan/nan/nan/nan.
+    The layer's RECTANGLE is `left`/`width`/`top`/`height` (page percent when
+    `layerN.unit=1`), NOT `x.from`/`x.to`/`y.from`/`y.to` — those are the layer's AXIS
+    ranges. Measured 2026-12-21 by a real-machine audit: the earlier version wrote the
+    axis properties, so the layer never moved, the data fell outside the new axis range
+    and vanished from the picture, `plot_list()` still reported 1, and reading the same
+    wrong properties back "confirmed" the success. The three assertions below exist so
+    that mistake cannot pass again: the rectangle must match, the axis ranges must NOT
+    have moved, and the plots must still be there.
+
+    `top` is measured from the TOP of the page, so top = 100 - rect[3].
     """
     op.lt_exec("win -a %s;" % graph_name)
+    want = _layer_box_of(rect)
+    # Snapshot the axis ranges and the plot count: moving a layer must not change them.
+    _ax = lambda: [_safe(lambda p=p: op.lt_float(p), None) for p in
+                   ("layer%d.x.from" % (index + 1), "layer%d.x.to" % (index + 1),
+                    "layer%d.y.from" % (index + 1), "layer%d.y.to" % (index + 1))]
+    axes_before = _ax()
+    plots_before = _safe(lambda: len(op.find_graph(graph_name)[index].plot_list()), -1)
+
     steps = ("layer%d.unit=1;" % (index + 1),
-             "layer%d.x.from=%g;" % (index + 1, rect[0]),
-             "layer%d.x.to=%g;" % (index + 1, rect[2]),
-             "layer%d.y.from=%g;" % (index + 1, rect[1]),
-             "layer%d.y.to=%g;" % (index + 1, rect[3]))
+             "layer%d.left=%g;" % (index + 1, want["left"]),
+             "layer%d.width=%g;" % (index + 1, want["width"]),
+             "layer%d.top=%g;" % (index + 1, want["top"]),
+             "layer%d.height=%g;" % (index + 1, want["height"]))
     for stmt in steps:
         _safe(lambda s=stmt: op.lt_exec(s), False)
-    got = [_safe(lambda p=p: op.lt_float(p), None) for p in
-           ("layer%d.x.from" % (index + 1), "layer%d.x.to" % (index + 1),
-            "layer%d.y.from" % (index + 1), "layer%d.y.to" % (index + 1))]
-    want = [rect[0], rect[2], rect[1], rect[3]]      # x.from, x.to, y.from, y.to
-    ok = all(g is not None and abs(g - w) < 0.5 for g, w in zip(got, want))
-    return {"wanted": rect, "readback": got, "ok": bool(ok)}
+
+    got = {k: _safe(lambda k=k: op.lt_float("layer%d.%s" % (index + 1, k)), None)
+           for k in ("left", "width", "top", "height")}
+    rect_ok = all(got[k] is not None and abs(got[k] - want[k]) < 0.5 for k in want)
+    axes_after = _ax()
+    axes_moved = any(a is not None and b is not None and abs(a - b) > 1e-6
+                     for a, b in zip(axes_before, axes_after))
+    plots_after = _safe(lambda: len(op.find_graph(graph_name)[index].plot_list()), -1)
+    plots_kept = plots_before < 0 or plots_after >= plots_before
+    ok = rect_ok and not axes_moved and plots_kept
+    return {"wanted": rect, "readback": got, "ok": bool(ok),
+            "rect_ok": bool(rect_ok),
+            "axes_before": axes_before, "axes_after": axes_after,
+            "axes_moved": bool(axes_moved),
+            "plots_before": plots_before, "plots_after": plots_after}
 
 
 def place_layer(graph, layer=0, position=None):
@@ -3475,10 +3550,15 @@ def place_layer(graph, layer=0, position=None):
                               ["origin_inspect 看层数"])
         res = _set_layer_rect(op, gr.name, idx, rect)
         if not res["ok"]:
-            raise OriginError("layer_position_failed",
-                              "第 %d 层位置没设成：要 %r，读回 %r"
-                              % (idx, rect, res["readback"]),
-                              ["position 是页面百分比 [left, bottom, right, top]"])
+            raise OriginError(
+                "layer_position_failed",
+                "第 %d 层位置没设成：要 [left,bottom,right,top]=%r（→ left/width/top/height "
+                "%r），读回 %r%s"
+                % (idx, rect, res["wanted"], res["readback"],
+                   "；而且坐标轴范围被改动了（%r → %r），这是改错属性的症状"
+                   % (res["axes_before"], res["axes_after"]) if res["axes_moved"] else ""),
+                ["position 是页面百分比 [left, bottom, right, top]",
+                 "层矩形是 left/width/top/height，不是 x.from/x.to（那是坐标轴范围）"])
         return sanitize({"graph": _bind("gr", gr, gr.name), "graph_page": gr.name,
                          "layer": idx, "position": res,
                          "proof_level": "verified"})
@@ -3553,8 +3633,9 @@ def add_layer(graph, layer_type="right", position=None):
             if not placed["ok"]:
                 raise OriginError(
                     "layer_position_failed",
-                    "层加上了，但位置没设成：要 [left,bottom,right,top]=%r，读回 %r"
-                    % (rect, placed["readback"]),
+                    "层加上了，但位置没设成：要 [left,bottom,right,top]=%r（→ "
+                    "left/width/top/height %r），读回 %r"
+                    % (rect, placed["wanted"], placed["readback"]),
                     ["position 是页面百分比 [left, bottom, right, top]",
                      "省略 position 就沿用 Origin 默认位置（会叠在第 0 层上）"])
         # Origin numbers repeats: RightY / RightY1, Inset / Inset1... The old
@@ -5045,10 +5126,19 @@ _PRESET_KINDS = {
     "horizontal_bar": ("horizontal_bar", ""),
     "box": ("box", ""),
     "scatter_arrow": ("scatter_arrow", ""),
+    # Origin has no drawable violin here (measured 2026-12-21: ids 221-250 and every
+    # `new_graph(template="violin")` gave a line-with-range or an empty page). A box
+    # plot is a legitimate substitute for comparing distributions, but it hides the
+    # shape, so the note is required — before this, the violin preset mapped straight
+    # to "box" with no note and reported kind_faithful: true.
+    "violin": ("box", "预设要小提琴图：Origin 这里没有可画的小提琴类型，"
+                       "实际画的是箱线图（四分位/中位/须线），看不到分布形状"),
 }
 # Requested kinds these primitives draw EXACTLY (Origin calls a bar chart "column"),
-# so a mapping with no note is only allowed for these.
-_PRESET_FAITHFUL = {"line", "scatter", "bar"}
+# so a mapping with no note is only allowed for these. Enforced by
+# test_evidence.test_plot_kind_tables, which is what makes this constant load-bearing
+# instead of decoration.
+_PRESET_FAITHFUL = {"line", "scatter", "bar", "box", "horizontal_bar", "scatter_arrow"}
 _PRESET_KIND_HINT = {
     "box": "箱线图：origin_plot(template=…) 或用 Origin 自带箱线图模",
     "ridgeline": "山脊线：Origin 有自带模板，用 origin_plot template=",
@@ -5408,8 +5498,16 @@ def chart_render(name, source="", columns=None, x=None, y=None, output_dir="",
     if not kind_note and not notes:
         out["proof_level"] = out.get("proof_level", "verified")
     if preset.get("suggested_fit"):
-        out["hint"] = "这个预设建议拟合函数：%s（origin_fit kind=%s）" % (
-            preset["suggested_fit"], preset["suggested_fit"])
+        # A hint that only names the fit function is not enough to act on: origin_fit
+        # needs the worksheet HANDLE and column numbers, and a bare sheet name is
+        # rejected with worksheet_not_found. Spell out the exact call.
+        _fit = preset["suggested_fit"]
+        _ws = (out.get("data") or {}).get("worksheet") or ""
+        out["hint"] = ("这个预设建议拟合 %s：origin_fit(worksheet=%r, x=%s, y=%s, kind=%r)"
+                       "（只给建议，不会自动拟合——拟合失败不该毁掉图）"
+                       % (_fit, _ws, preset.get("x_column") or x,
+                          preset.get("y_column") or y, _fit))
+        out["suggested_fit"] = _fit
     if preset.get("extra"):
         out["preset_note"] = preset["extra"]
     return out

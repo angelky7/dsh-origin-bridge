@@ -149,7 +149,7 @@ def main():
 
     tools = rpc.request("tools/list").get("result", {}).get("tools", [])
     names = sorted(t["name"] for t in tools)
-    check("tools/list returns 28", len(tools) == 28, len(tools))
+    check("tools/list returns 29", len(tools) == 29, len(tools))
     check("实例治理工具已暴露", {"origin_instances", "origin_reclaim"} <= set(names),
           [n for n in names if "instance" in n or "reclaim" in n])
     # Tools that genuinely take no arguments are the only ones allowed an empty

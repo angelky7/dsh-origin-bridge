@@ -384,8 +384,8 @@ def main():
        proc4.stderr.decode("utf-8", "replace")[-160:])
     ok("--tools output is UTF-8 regardless of the console",
        utf8_ok is True and "origin_status" in decoded, utf8_ok)
-    ok("--tools still lists exactly 28 tools",
-       len([ln for ln in decoded.splitlines() if ln.strip()]) == 28,
+    ok("--tools still lists exactly 29 tools",
+       len([ln for ln in decoded.splitlines() if ln.strip()]) == 29,
        len(decoded.splitlines()))
 
     # ------------------------------------------------ suites survive a legacy console

@@ -207,7 +207,11 @@ TEMPLATES: List[Dict[str, Any]] = [
         'optional_columns': ['bin_edges'],
         'suggested_fit': 'gauss',
         'default_axis_titles': {'x': '值', 'y': '频次'},
-        'default_plot_kind': 'bar',
+        # kind must be 'hist', not 'bar': both draw columns, but 'bar' carries no note,
+        # so a raw-value bar chart would have been reported as a faithful histogram
+        # (2026-12-21, same silent-substitution class as the violin preset). 'hist'
+        # says plainly that the values are drawn as columns and are not binned.
+        'default_plot_kind': 'hist',
         'verified_on': '2024b',
     },
     {
@@ -229,7 +233,11 @@ TEMPLATES: List[Dict[str, Any]] = [
         'optional_columns': [],
         'suggested_fit': None,
         'default_axis_titles': {'x': '组', 'y': '值'},
-        'default_plot_kind': 'box',
+        # Origin has no drawable violin type here. Measured 2026-12-21: plot ids
+        # 221-250 and every `new_graph(template="violin")` either draw a line with a
+        # range bar or an empty page. Declaring kind "violin" (not "box") makes the
+        # renderer say so out loud instead of reporting kind_faithful: true for a box.
+        'default_plot_kind': 'violin',
         'verified_on': '2024b',
     },
     {

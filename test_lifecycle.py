@@ -912,7 +912,7 @@ import server  # noqa: E402
 names = [t["name"] for t in server.TOOLS]
 check("origin_instances 已注册", "origin_instances" in names, names[-3:])
 check("origin_reclaim 已注册", "origin_reclaim" in names, names[-3:])
-check("工具总数 28", len(names) == 28, len(names))
+check("工具总数 29", len(names) == 29, len(names))
 check("工具名唯一", len(set(names)) == len(names))
 for tool in server.TOOLS:
     if tool["name"] in ("origin_instances", "origin_reclaim"):

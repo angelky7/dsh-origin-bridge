@@ -406,6 +406,23 @@ TOOLS = [
                                             a.get("position")),
     },
     {
+        "name": "origin_layer_place",
+        "description": "移动一个**已存在**的层到页面上指定矩形（页面百分比 [left, bottom, right, top]）。上下多面板时，新加的层只占半页，原来的第 0 层也要挪开，否则两层叠在一起。层矩形是 left/width/top/height 四个属性（不是 x.from/x.to，那是坐标轴范围）：读回这四个、并核对坐标轴范围没被改动、曲线数没减少，三者都对才算 verified。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "graph": {"type": "string"},
+                "layer": {"type": "integer", "default": 0, "minimum": 0},
+                "position": {"type": "array", "items": {"type": "number"},
+                             "minItems": 4, "maxItems": 4,
+                             "description": "[left, bottom, right, top]，页面百分比 0–100，省略层类型"},
+            },
+            "required": ["graph", "position"],
+        },
+        "run": lambda a: originlab.place_layer(a["graph"], a.get("layer", 0),
+                                               a.get("position")),
+    },
+    {
         "name": "origin_legend",
         "description": "图例。不给 entries 时用 legend -r 按各条曲线对应列的长名自动生成；给了就逐行写死。position 用图内位置名（inside_top_right/top_right/bottom_left…）。位置按该层数据坐标写入并读回，文字和可见性都验证。",
         "inputSchema": {

@@ -72,11 +72,21 @@ def inline_call(fn, *args, **_options):
     return fn(*args)
 
 
+class _StubColumn(object):
+    """The slice of originpro's Column the reader asks for: its data-format code."""
+
+    def __init__(self, code):
+        self._code = code
+
+    def GetDataFormat(self):
+        return self._code
+
+
 class StubSheet(object):
     """The exact slice of WSheet the engine touches, with Origin's return shapes."""
 
     def __init__(self, columns, labels=None, units=None, displays=None,
-                 name="Sheet1", declared_rows=None):
+                 name="Sheet1", declared_rows=None, formats=None):
         self.columns = [list(c) for c in columns]
         self.cols = len(self.columns)
         self.rows = (max(len(c) for c in self.columns) if self.columns else 0) \
@@ -85,10 +95,22 @@ class StubSheet(object):
         self._labels = list(labels or [""] * self.cols)
         self._units = list(units or [""] * self.cols)
         self._displays = list(displays or [""] * self.cols)
+        # Real originpro exposes the format through the column object, not the D label
+        # row (that row is always "" in 1.1.15). Tests mirror that: `formats` gives the
+        # codes directly, otherwise a date-looking display string implies DF_DATE.
+        if formats is not None:
+            self._formats = list(formats)
+        else:
+            self._formats = [3 if originlab._looks_like_date_format(d) else 0
+                             for d in self._displays]
 
     def get_label(self, col, kind="L"):
         table = {"L": self._labels, "U": self._units, "D": self._displays}.get(kind, self._labels)
         return table[col] if 0 <= col < len(table) else ""
+
+    def _find_col(self, col):
+        code = self._formats[col] if 0 <= col < len(self._formats) else 0
+        return _StubColumn(code)
 
     def to_list(self, col):
         return list(self.columns[col])

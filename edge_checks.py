@@ -555,6 +555,70 @@ def main():
     check("box on a multi-series call is refused by name",
           multi.get("code") == "plot_type_needs_single_series", multi.get("code"))
 
+    # 0.4.29: a real-machine audit found place_layer wrote the AXIS range properties
+    # (layerN.x.from/to), so the layer never moved, data fell outside the new range and
+    # vanished while plots_in_layer still said 1, and reading the same wrong properties
+    # back "verified" it. Three assertions now: the rectangle moved, the axis did NOT,
+    # and the series is still there.
+    lp = rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2,
+                                  "plot_type": "horizontal_bar"})
+    lp_graph = lp.get("graph")
+    placed = rpc.tool("origin_layer_place", {"graph": lp_graph, "layer": 0,
+                                             "position": [12, 10, 88, 48]})
+    pos = placed.get("position") or {}
+    check("place_layer reports a verified move", placed.get("proof_level") == "verified",
+          placed.get("code") or placed.get("proof_level"))
+    rb = pos.get("readback") or {}
+    check("the layer rectangle really moved (left/width/top/height)",
+          abs((rb.get("left") or -1) - 12) < 1 and abs((rb.get("width") or -1) - 76) < 1
+          and abs((rb.get("top") or -1) - 52) < 1 and abs((rb.get("height") or -1) - 38) < 1,
+          rb)
+    check("moving the layer did NOT change the axis ranges",
+          pos.get("axes_moved") is False,
+          (pos.get("axes_before"), pos.get("axes_after")))
+    check("the series survived the move", (pos.get("plots_after") or 0) >= 1, pos)
+    check("a bad rect is refused by name",
+          rpc.tool("origin_layer_place", {"graph": lp_graph, "layer": 0,
+                                          "position": [90, 10, 12, 48]}).get("code")
+          == "bad_arguments",
+          rpc.tool("origin_layer_place", {"graph": lp_graph, "layer": 0,
+                                          "position": [90, 10, 12, 48]}).get("code"))
+
+    # 0.4.29: dates="iso" never converted anything before — the D label it keyed on is
+    # always "" in originpro 1.1.15. It now reads the column's real data format.
+    # The format must be set BEFORE the values: measured 2026-12-21, changing an existing
+    # numeric column to a date format wipes its values in Origin itself (LabTalk
+    # col(1)[1] reads nan), so the date serials are assigned after the format is set.
+    dsheet = rpc.tool("origin_write", {"columns": {"day": [1.0, 1.0], "v": [1.0, 2.0]}})
+    dh = dsheet.get("worksheet")
+    rpc.tool("origin_labtalk", {"script": "wks.col1.format=4; col(1)={45292,45293.5};"})
+    iso = rpc.tool("origin_read_sheet", {"worksheet": dh, "rows": 5, "dates": "iso"})
+    sample = iso.get("sample") or {}
+    check("dates=iso converts a real date column to ISO",
+          sample.get("day") == ["2024-01-01", "2024-01-02T12:00:00"], sample.get("day"))
+    check("dates=iso says which columns and which format",
+          (iso.get("dates_converted") or {}).get("day") == "date", iso.get("dates_converted"))
+    check("dates=iso keeps the raw serials too",
+          (iso.get("sample_raw") or {}).get("day") == [45292.0, 45293.5], iso.get("sample_raw"))
+    check("dates=iso leaves a non-date column alone", sample.get("v") == [1.0, 2.0],
+          sample.get("v"))
+
+    # 0.4.29: style()'s token cleanup used to run `xb.text$=""`, which is the ACTIVE
+    # window's property — it cleared another graph's real X title. It now goes through
+    # the layer object.
+    ga = rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2, "plot_type": "line"})
+    rpc.tool("origin_style", {"graph": ga.get("graph"), "x_title": "KEEPME"})
+    gb = rpc.tool("origin_plot", {"worksheet": nth, "x": 1, "y": 2, "plot_type": "box"})
+    # Activate A, then style B without an x_title: A must keep its title.
+    rpc.tool("origin_labtalk", {"script": "win -a %s;" % ga.get("graph_page")
+                                if ga.get("graph_page") else ""})
+    rpc.tool("origin_style", {"graph": gb.get("graph"), "y_title": "RESP"})
+    check("styling one graph does not clear another graph's X title",
+          rpc.tool("origin_inspect", {"graph": ga.get("graph")})
+          .get("layers", [{}])[0].get("x_title") == "KEEPME",
+          rpc.tool("origin_inspect", {"graph": ga.get("graph")})
+          .get("layers", [{}])[0].get("x_title"))
+
     closed_sheet = rpc.tool("origin_close_pages", {"kind": "worksheet", "names": [sheet_name]})
     check("close_pages accepts the sheet name the other tools hand out",
           sheet_name in (closed_sheet.get("closed_matched_by") or {}).values(),

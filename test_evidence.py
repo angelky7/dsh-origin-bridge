@@ -654,7 +654,7 @@ def test_date_serials(tmp):
     check("the raw values are still returned", iso_out.get("sample_raw", {}).get("Stamp")
           == [45292.0, 45293.5], iso_out.get("sample_raw"))
     check("the conversion says which columns and which format",
-          (iso_out.get("dates_converted") or {}).get("Stamp") == "yyyy-MM-dd",
+          (iso_out.get("dates_converted") or {}).get("Stamp") == "date",
           iso_out.get("dates_converted"))
 
     dest = os.path.join(tmp, "dated.csv")
@@ -832,8 +832,67 @@ def test_plot_kind_tables():
           originlab._PRESET_KINDS.get("box"))
     check("kinds that cannot be drawn are still refused",
           all(k not in originlab._PRESET_KINDS
-              for k in ("radar", "sankey", "heatmap", "3d_line", "violin")),
+              for k in ("radar", "sankey", "heatmap", "3d_line")),
           sorted(originlab._PRESET_KINDS))
+    # This is what makes _PRESET_FAITHFUL load-bearing: a kind may only map to a
+    # primitive WITHOUT a note if that primitive is the same chart. Measured
+    # 2026-12-21, the violin preset mapped to "box" with no note and reported
+    # kind_faithful: true — a silent substitution this check now forbids.
+    for kind, (_drawn, note) in originlab._PRESET_KINDS.items():
+        if kind in originlab._PRESET_FAITHFUL:
+            check("%s is faithful, so it must carry no note" % kind, note == "", note)
+        else:
+            check("%s is a substitute, so it must carry a note" % kind, note != "", note)
+    check("violin is a labelled substitute, not a silent box",
+          originlab._PRESET_KINDS.get("violin", ("", ""))[0] == "box"
+          and bool(originlab._PRESET_KINDS.get("violin", ("", ""))[1]),
+          originlab._PRESET_KINDS.get("violin"))
+    # Every preset's kind must be a kind the renderer knows or a refused one; nothing
+    # may fall through to a bare default.
+    _cat = originlab._catalog()
+    _unknown = [t["name"] for t in _cat.TEMPLATES
+                if t.get("default_plot_kind") not in originlab._PRESET_KINDS
+                and t.get("default_plot_kind") not in originlab._PRESET_KIND_HINT]
+    check("every preset kind is either drawable or has a refusal hint", not _unknown,
+          _unknown)
+
+
+def test_layer_box_math():
+    """page-percent rect -> Origin's left/width/top/height.
+
+    Wrong math here is what made place_layer write the AXIS properties instead of the
+    layer rectangle (0.4.27): the layer never moved, data fell outside the new axis
+    range and vanished, and reading the same wrong properties back "confirmed" it.
+    """
+    b = originlab._layer_box_of([10, 8, 90, 46])
+    check("rect left stays left", b["left"] == 10, b)
+    check("rect width = right - left", b["width"] == 80, b)
+    check("rect top is measured from the top of the page (100 - top)", b["top"] == 54, b)
+    check("rect height = top - bottom", b["height"] == 38, b)
+    full = originlab._layer_box_of([0, 0, 100, 100])
+    check("a full-page rect fills the page", full == {"left": 0, "width": 100,
+                                                      "top": 0, "height": 100}, full)
+    half = originlab._layer_box_of([11, 52, 89, 92])
+    check("an upper-half rect has top 8 and height 40",
+          (half["top"], half["height"]) == (8, 40), half)
+    # The four numbers must be the LAYER properties, never the axis ones — the names
+    # are the contract, so assert them explicitly.
+    check("the box keys are left/width/top/height, not x.from/x.to",
+          set(b) == {"left", "width", "top", "height"}, sorted(b))
+
+
+def test_date_format_names():
+    """The date-format codes are OriginExt's, and the names say what they mean."""
+    check("DF_DATE is 3", originlab._DF_DATE == 3, originlab._DF_DATE)
+    check("DF_TIME is 2", originlab._DF_TIME == 2, originlab._DF_TIME)
+    check("date code reads as 'date'",
+          originlab._date_fmt_name(originlab._DF_DATE) == "date",
+          originlab._date_fmt_name(originlab._DF_DATE))
+    check("time code reads as 'time'",
+          originlab._date_fmt_name(originlab._DF_TIME) == "time",
+          originlab._date_fmt_name(originlab._DF_TIME))
+    check("an unknown code is shown, not guessed",
+          "9" in originlab._date_fmt_name(9), originlab._date_fmt_name(9))
 
 
 def main():
@@ -861,6 +920,8 @@ def main():
         test_view_width_reporting()
         test_inspect_book_summary()
         test_plot_kind_tables()
+        test_layer_box_math()
+        test_date_format_names()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     if fails:

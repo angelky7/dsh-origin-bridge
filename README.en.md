@@ -15,12 +15,12 @@
 </p>
 
 <p align="center">
-  <sub>28 tools · <b>1019/1019 shipped checks passing</b> · data never leaves the machine · workstation <code>.txt</code> / <code>.bin</code> supported</sub>
+  <sub>29 tools · <b>1060/1060 shipped checks passing</b> · data never leaves the machine · workstation <code>.txt</code> / <code>.bin</code> supported</sub>
 </p>
 
 <p align="center">
   <a href="#requirements"><img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%2B%20Origin%202021%2B-blue"></a>
-  <img alt="tests" src="https://img.shields.io/badge/tests-1019%2F1019%20passing-brightgreen">
+  <img alt="tests" src="https://img.shields.io/badge/tests-1060%2F1060%20passing-brightgreen">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-lightgrey">
   <a href="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml"><img alt="offline checks" src="https://github.com/angelky7/dsh-origin-bridge/actions/workflows/offline-checks.yml/badge.svg"></a>
 </p>
@@ -33,7 +33,7 @@ Not "the Origin MCP with the most tools" — the one you can trust on real lab d
 2. **Never report success it cannot prove.** A write either reads evidence back or fails/degrades honestly; `unknown` stays `unknown`. "The request was sent" is never treated as "the thing was done".
 3. **Fail closed on lifecycle.** Session lock, instance ownership, exit, timeouts: when in doubt, refuse or report — never guess, never silently replay a write, never kill an instance whose ownership is unproven.
 4. **Never touch what is the user's.** A windowed Origin is never killed; read-only files are never overwritten; test data and prompts are never uploaded or shipped.
-5. **Numbers must be reproducible.** Every coverage number in this README is checked by `check_claims.py`, and **1019** offline/edge checks ship inside the package for anyone to re-run.
+5. **Numbers must be reproducible.** Every coverage number in this README is checked by `check_claims.py`, and **1060** offline/edge checks ship inside the package for anyone to re-run.
 
 **Explicit non-goals:** a tool-count race, cloud rendering, rewriting Origin itself. A single COM worker is a deliberate choice — no multi-worker complexity unless measurement proves COM cannot be isolated.
 
@@ -49,8 +49,8 @@ Existing attempts at wiring Origin into chat either upload your data to a cloud 
 
 - **Data never leaves the machine.** No API keys, no cloud component. dsh starts a local Python process that drives the Origin on your machine through OriginLab's official [`originpro`](https://pypi.org/project/originpro/) package.
 - **Every step carries evidence.** Origin's X-Functions routinely "succeed" without doing anything. Here, plotting reads the axis range back and compares it against the data span; exporting verifies existence, size and the file-header magic; styling is read back item by item — anything that cannot be read back lands in a `failed` list instead of pretending to succeed.
-- **28 tools, not 74.** Each one has a measured use, and each description states its measured limits, so the model does not step into traps.
-- **1019 shipped checks, not a claim.** Nine Origin-free suites (asciiio 150, binio 26, lifecycle 147, paths 62, json 63, readfile 12, labtalk 47, evidence 151, sheet 75) plus three real-Origin suites (smoke 134, edge 92, fidelity 60) **ship inside the package and you can re-run every one of them**; `check_claims.py` re-measures them and holds every number in this README to the measurement. The numbers here all come from actual runs: 733 offline checks on an interpreter **without Origin**, smoke and edge on a real OriginPro 2024 + originpro 1.1.15 (**134/134, 92/92, 60/60** — and the edge case "the shipped launcher can start the server" was RED on the 0.4.19 tree). A **1139-case full-chain bank** also exists as a development-side asset (`cases/` + `run_cases.py`, prompts and synthetic data, not distributed); it was last fully green in the 0.4.19 round and has not been re-run since because it lives outside this repository — every regression added here landed in the shipped suites above instead. originpro's dozen-plus documented traps are all recorded and worked around.
+- **29 tools, not 74.** Each one has a measured use, and each description states its measured limits, so the model does not step into traps.
+- **1060 shipped checks, not a claim.** Nine Origin-free suites (asciiio 150, binio 26, lifecycle 147, paths 62, json 63, readfile 12, labtalk 47, evidence 180, sheet 75) plus three real-Origin suites (smoke 136, edge 102, fidelity 60) **ship inside the package and you can re-run every one of them**; `check_claims.py` re-measures them and holds every number in this README to the measurement. The numbers here all come from actual runs: 762 offline checks on an interpreter **without Origin**, smoke and edge on a real OriginPro 2024 + originpro 1.1.15 (**136/136, 102/102, 60/60** — and the edge case "the shipped launcher can start the server" was RED on the 0.4.19 tree). A **1139-case full-chain bank** also exists as a development-side asset (`cases/` + `run_cases.py`, prompts and synthetic data, not distributed); it was last fully green in the 0.4.19 round and has not been re-run since because it lives outside this repository — every regression added here landed in the shipped suites above instead. originpro's dozen-plus documented traps are all recorded and worked around.
 
 ## What it can do
 
@@ -101,7 +101,7 @@ pip install originpro numpy
 
 Two failure modes behave differently (measured, do not guess):
 
-- **Interpreter present, `originpro` missing**: all 28 tools still register, and every call returns `code=missing_originpro` with the reason and `isError: true` — visible and actionable.
+- **Interpreter present, `originpro` missing**: all 29 tools still register, and every call returns `code=missing_originpro` with the reason and `isError: true` — visible and actionable.
 - **No `python` on PATH** (the patch's default command): the bridge process never starts. `failOnStartupError: false` keeps dsh alive, but that round has **no tools registered and no error**. Set `ORIGIN_BRIDGE_PYTHON` first.
 
 Origin not running does **not** affect registration: the COM connection is built on the first tool call.
@@ -137,13 +137,13 @@ pip install -r requirements.txt
 The Origin-free suites run anywhere; `smoke_test.py` and `edge_checks.py` drive a real Origin:
 
 ```powershell
-.\.venv\Scripts\python.exe smoke_test.py              # 134 checks, needs Origin
-.\.venv\Scripts\python.exe edge_checks.py             # 92 checks, needs Origin
+.\.venv\Scripts\python.exe smoke_test.py              # 136 checks, needs Origin
+.\.venv\Scripts\python.exe edge_checks.py             # 102 checks, needs Origin
 .\.venv\Scripts\python.exe fidelity_check.py           # 60 checks, needs Origin: does a value survive file -> sheet -> CSV
 .\.venv\Scripts\python.exe test_asciiio.py            # 150 checks, Origin-free
 .\.venv\Scripts\python.exe test_binio.py              # 26 checks, Origin-free; cross-checks point-for-point against a vendor .txt when one exists
 .\.venv\Scripts\python.exe test_lifecycle.py          # 147 checks, Origin-free
-.\.venv\Scripts\python.exe test_evidence.py           # 151 checks, Origin-free: a stale file is not evidence, freshness of the '#'-renamed candidate, empty names on close_pages, no ownership claimed when the probe failed
+.\.venv\Scripts\python.exe test_evidence.py           # 180 checks, Origin-free: a stale file is not evidence, freshness of the '#'-renamed candidate, empty names on close_pages, no ownership claimed when the probe failed
 .\.venv\Scripts\python.exe test_paths.py              # 62 checks, Origin-free
 .\.venv\Scripts\python.exe test_json_safety.py        # 63 checks, Origin-free
 .\.venv\Scripts\python.exe test_readfile.py           # 12 checks, Origin-free
@@ -157,7 +157,7 @@ The Origin-free suites run anywhere; `smoke_test.py` and `edge_checks.py` drive 
 
 For dsh registration from a source checkout, run `install_dsh.ps1` (backs up your profile patch, writes the insert block, validates the YAML afterwards) — see the [Chinese README](README.md) for the manual YAML and the three things that must be exactly right.
 
-## The 28 tools
+## The 29 tools
 
 | Tool | Purpose |
 |---|---|
@@ -167,8 +167,9 @@ For dsh registration from a source checkout, run `install_dsh.ps1` (backs up you
 | `origin_read_sheet` | **The reverse of import**: read the data back out of a worksheet — long names/units/display formats/column kinds (numeric, text, mixed, empty, **code**)/filled rows, plus the first `rows` values (1–200, missing as null); give `path` to write the whole sheet as csv/tsv/txt and have it **read back and checked** (header, row count, every row's width, sampled cells), with byte count and sha256. dates="iso" converts date columns' serials to ISO text (only for columns whose D label is a date format; raw values stay in sample_raw) |
 | `origin_write` | Build a sheet from inline data: `columns={name:[values…]}` or `headers`+`rows` |
 | `origin_formula` | Set a column formula (Fx) and recalculate once before reading back (`recalculated`), with `previous_formula`. Measured limit: Origin does NOT recalculate a formula column after a source cell changes externally — trigger it yourself with `origin_labtalk("run -p au;")` |
-| `origin_plot` | Single or **multiple** curves; `template` uses Origin's own graph templates; `graph`+`layer` plots into a named layer. `plot_type` takes `line`/`scatter`/`line_symbol`/`column` plus, since 0.4.27, `box` (box plot — its X axis is a category axis), `horizontal_bar` and `scatter_arrow`; the last three are single-series only |
+| `origin_plot` | Single or **multiple** curves; `template` uses Origin's own graph templates; `graph`+`layer` plots into a named layer. `plot_type` takes `line`/`scatter`/`line_symbol`/`column` plus, since 0.4.27, `box` (box plot — X axis is a category axis and the quartiles use Origin's own convention), `horizontal_bar`, and `scatter_arrow` (a fixed right-pointing decorative arrow on every point — not a vector or a difference between adjacent points); the last three are single-series only |
 | `origin_layer` | Add a layer (right Y, stacked panels); returns the name Origin gave it as proof |
+| `origin_layer_place` | Move an **existing** layer to a page rectangle `position=[left,bottom,right,top]` (percent). Stacked panels need layer 0 moved too, or the two draw over each other. The layer rectangle is `left/width/top/height`, NOT `x.from/x.to` (those are the axis ranges) — the move is verified only if the four values match, the axes did not move, and no series was lost |
 | `origin_legend` | Legend from column long names or verbatim entries; 13 positions; text/visibility/coordinates read back. The auto-generated path is judged by "one row per plot", not by "the command did not complain" |
 | `origin_style` | Axis titles, **log axes**, ranges and steps, per-curve color/width/symbol/size/fill/transparency — **each item read back** |
 | `origin_annotate` | Text labels and reference lines in data coordinates |
@@ -226,7 +227,10 @@ Files whose header starts `80 F2 1B 00` and name `Cyclic Voltammetry` / `A.C. Im
 | The installer says "already installed" but there are no tools | `install_dsh.ps1` used to match the entry id as a substring of the whole file, so its own comment lines counted as the entry and it wrote nothing, exit 0. 0.4.22 anchors the match to a real YAML line and validates the result with PyYAML, rolling back from a backup on failure |
 | `unknown_arguments` | A misspelled argument name (`colour` for `color`, `xscale` for `x_scale`). Since 0.4.22 these are refused with the list of allowed names — before, they were accepted and changed nothing, which looked like a successful call |
 | `plot_empty_column` | The y column has no numeric value (text, or empty). It used to draw an empty 0..10 axis labelled `verified`; `origin_read_sheet` shows what is really in the column |
-| `preset_kind_unsupported` | The preset's plot kind cannot be drawn here (radar / sankey / heatmap / 3d / violin / ridgeline / forest / bubble / paired_line / matrix…). The error names the tool that can (`origin_matrix`, `origin_layer`+`origin_plot`, `origin_fit`). `box`, `horizontal_bar` and `scatter_arrow` became drawable in 0.4.27 — each verified by exporting and looking at the picture — and the rest take `plot_type=` for line/scatter/line+symbol/column |
+| `origin_layer_place` rectangle properties | 0.4.27 wrote `[left,bottom,right,top]` into `layerN.x.from/x.to/y.from/y.to` — those are the **axis ranges**, not the layer rectangle. Measured: the layer never moved, the data fell outside the new range and vanished, `plot_list()` still said 1, and reading the same wrong properties back "verified" it | Now writes `layerN.left/width/top/height` (`top = 100 - top`) and checks three things: rectangle matches, axis ranges unchanged, series count not reduced. Any failure is `layer_position_failed` |
+| `dates="iso"` never converted | It keyed on `ws.get_label(i,"D")`, which returns `""` for every column in originpro 1.1.15, so the conversion never happened and never errored — you silently got 45292 back | It reads the column object's `col.GetDataFormat()` (`DF_DATE=3`/`DF_TIME=2`), the same test originpro's own `to_list` uses; `dates_converted` reports `date`/`time`. Note: setting a date format on a column that already holds numbers **wipes the values in Origin** — format first, then write |
+| `style()` axis-title token cleanup | Clearing `%(?X)` used `xb.text$=""`, a property of the **active window**. Measured: with graph A active, styling graph B's Y title wiped A's real title `"AAA"` to `""` and left B's debris | It now goes through the layer object `lay.axis("x").title = ""`, reads back, and records `failed` if the token survived instead of pretending it went away |
+| preset_kind_unsupported | The preset's plot kind cannot be drawn here (radar / sankey / heatmap / 3d / ridgeline / forest / bubble / paired_line / matrix…). The error names the tool that can (origin_matrix, origin_layer+origin_plot, origin_fit). ox, horizontal_bar and scatter_arrow became drawable in 0.4.27 — each verified by exporting and looking at the picture; iolin has no drawable type and is rendered as a BOX plot with a warning (since 0.4.29 it no longer claims kind_faithful); the rest take plot_type= for line/scatter/line+symbol/column |
 | `plot_type_needs_single_series` | `box` / `horizontal_bar` / `scatter_arrow` exist only on the single-series plotxy path; a multi-column call, or one carrying `layer`/`graph`/`template`, goes through `add_plot`, which has no letter option for them. Split it into one call per series |
 | `linear_ignored_starts` | `origin_fit(kind="linear")` has no initial guesses; `starts` used to be applied as a pin. Use `fixed={"Intercept": 0}` to fix a parameter, or a nonlinear `kind=nlfitsing` to set starts |
 | `client_check.py` says `No module named 'mcp'` | That check drives the official MCP SDK, which the bridge deliberately does not use. `python -m pip install "mcp>=1.0"`; `smoke_test.py` covers the same protocol ground without it |
